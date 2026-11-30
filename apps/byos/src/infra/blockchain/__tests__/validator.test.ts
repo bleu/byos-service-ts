@@ -362,6 +362,22 @@ describe("SimulationValidator native-buy settlement", () => {
 });
 
 describe("SimulationValidator profitability gate", () => {
+	it.each([
+		{ minScore: 4_999n, kind: "accept" },
+		{ minScore: 5_000n, kind: "reject" },
+	])(
+		"uses midpoint surplus for the profitability threshold $minScore",
+		async ({ minScore, kind }) => {
+			const proposal = submittedProposal();
+			const record = sampleRecord(sampleOrder({ buyAmount: proposal.quoteBuyAmount }));
+			setupAuctionState(record);
+			const delta = proposal.quoteBuyAmount + 10_000n;
+			const verdict = await validatorAt(fakeNode({ delta }), 0n, minScore).validate(proposal);
+			expect(verdict?.kind).toBe(kind);
+			if (kind === "reject") expect(verdict).toEqual({ kind: "reject", reason: "Unprofitable" });
+		},
+	);
+
 	it("accepts sell-order surplus observed above a breakeven signed quote", async () => {
 		const proposal = submittedProposal();
 		const record = sampleRecord(sampleOrder({ buyAmount: proposal.quoteBuyAmount }));
@@ -476,7 +492,7 @@ describe("SimulationValidator", () => {
 
 	it("accept verdict includes simulationBuyAmount from Executed event", async () => {
 		const proposal = submittedProposal();
-		const delta = proposal.quoteBuyAmount + 5_000n; // Sell-order pricing includes delivery above the signed quote.
+		const delta = proposal.quoteBuyAmount + 5_000n; // Sell-order pricing shares delivery above the signed quote.
 		const record = sampleRecord(sampleOrder({ buyAmount: proposal.quoteBuyAmount - 10_000n }));
 		const node = fakeNode({ delta });
 		setupAuctionState(record);

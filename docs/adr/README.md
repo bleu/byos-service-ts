@@ -32,4 +32,4 @@ This directory holds the ADRs for the BYOS service. Domain ADRs (0001–0003, 00
 - [0022 — Deadline-aware Sub-solver Auction Processing](0022-subsolver-auction-pipeline.md): superseded by 0023
 - [0023 — Sub-solver Cycles Keep Late Routes](0023-subsolver-late-routes.md): fire-and-forget concurrent cycles, streamed submissions, per-order in-flight dedupe
 
-- [0024 — Simulation-based Sell-order Pricing](0024-simulation-based-sell-pricing.md): use observed settlement delivery above the signed quote, preserving exact-output buy-order funding
+- [0024 — Simulation-based Sell-order Pricing](0024-simulation-based-sell-pricing.md): share simulated sell-order over-delivery through midpoint pricing, preserving exact-output buy-order funding

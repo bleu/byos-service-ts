@@ -48,8 +48,9 @@ export interface Proposal {
 }
 
 /**
- * Price sell orders from observed settlement delivery, including output above the
- * signed quote. Legacy rows without a simulation retain their quote fallback.
+ * Price sell-order over-delivery halfway between the signed quote and observed
+ * settlement delivery, rounded down. Under-delivery uses the observed amount.
+ * Legacy rows without a simulation retain their quote fallback.
  * Buy orders fix the output: capping at the quote avoids reducing user input
  * below the sell amount consumed by a route that over-delivers buy tokens.
  */
@@ -58,7 +59,9 @@ export function buyAmountForPricing(
 	isSellOrder: boolean,
 ): bigint {
 	const simulated = proposal.simulationBuyAmount ?? proposal.quoteBuyAmount;
-	return isSellOrder || simulated < proposal.quoteBuyAmount ? simulated : proposal.quoteBuyAmount;
+	if (simulated <= proposal.quoteBuyAmount) return simulated;
+	if (!isSellOrder) return proposal.quoteBuyAmount;
+	return proposal.quoteBuyAmount + (simulated - proposal.quoteBuyAmount) / 2n;
 }
 
 /** What the driver reported about a settlement. */

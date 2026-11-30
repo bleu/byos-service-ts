@@ -1,4 +1,4 @@
-# Simulation-based sell-order pricing
+# Midpoint pricing for simulated sell-order over-delivery
 
 Status: proposed
 
@@ -23,11 +23,18 @@ that the simulation had already observed at settlement.
 
 ## Decision
 
-Prefer observed delivery for sell-order pricing so that a better route competes
-on all the output it delivers. Apply the same amount in ingestion profitability,
-auction ranking, gas-cut sizing, and solution clearing prices to avoid selecting
-a route using one output estimate and encoding another. Centralize the choice
-rather than retaining independent expressions in validation and `/solve`.
+Share half the observed sell-order over-delivery with the bid while retaining
+half as margin against execution-time output changes. A quote of 101 and
+simulated delivery of 102 therefore prices at 101.5. Round down to token atoms.
+Use simulation directly when it is at or below the quote: averaging in that
+case would bid more output than was observed even before prices move.
+
+The midpoint is a fixed initial tradeoff between offering a stronger bid and
+retaining margin; it is not a guarantee about execution output. Apply the same
+amount in ingestion profitability, auction ranking, gas-cut sizing, and solution
+clearing prices to avoid selecting a route using one output estimate and
+encoding another. Centralize the choice rather than retaining independent
+expressions in validation and `/solve`.
 
 Retain the quote fallback for legacy candidates without a simulation result.
 Rejecting those candidates would add a migration requirement unrelated to
@@ -47,7 +54,7 @@ simulation.
 ## Consequences
 
 Pricing may promise more than the signed floor or quote. Simulation is a
-snapshot, so execution between that floor and the simulated amount can create
+snapshot, so execution between that floor and the pricing midpoint can create
 negative settlement slippage without triggering the trampoline's floor revert.
 The driver's subsequent simulations remain relevant, but do not guarantee that
 output cannot move before mining.
@@ -57,3 +64,7 @@ pricing decision. In particular, fixed-amount proposals are not made eligible
 for buffer accounting just because their simulation over-delivers. BYOS takes
 the exposure arising from bidding output above the signed quote; changing
 sub-solver liability would require a separate accounting decision.
+
+The existing slippage caps continue comparing the signed quote with the signed
+minimum, not the midpoint or simulation. The midpoint-to-floor exposure is a
+BYOS pricing choice and is not an additional sub-solver guarantee.

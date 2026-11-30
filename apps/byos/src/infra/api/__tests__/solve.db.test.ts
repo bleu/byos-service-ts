@@ -174,7 +174,7 @@ describe("/solve pricing uses simulated sell-order delivery", () => {
 		expect(prices[SELL_TOKEN]).not.toBe("1000000");
 	});
 
-	it("uses simulationBuyAmount as clearing price when it exceeds quoteBuyAmount", async () => {
+	it("uses the midpoint as clearing price when simulation exceeds the quote", async () => {
 		const quoteBuyAmount = 1_000_000n;
 		const simulationBuyAmount = 1_050_000n; // route delivers output above the signed quote
 
@@ -193,8 +193,8 @@ describe("/solve pricing uses simulated sell-order delivery", () => {
 
 		expect(json.solutions).toHaveLength(1);
 		const prices = json.solutions[0]!.prices;
-		// The simulated delivery, including over-delivery, sets the sell-order price.
-		expect(prices[SELL_TOKEN]).toBe("1050000");
+		// Share observed over-delivery between the bid and retained settlement margin.
+		expect(prices[SELL_TOKEN]).toBe("1025000");
 	});
 
 	it("ranks sell-order alternatives by simulation even when their quotes rank oppositely", async () => {
@@ -207,7 +207,51 @@ describe("/solve pricing uses simulated sell-order delivery", () => {
 		);
 		const json = await postSolve(createSolveApp(candidateStore), buildAuction());
 		expect(json.solutions).toHaveLength(1);
-		expect(json.solutions[0]!.prices[SELL_TOKEN]).toBe("1050000");
+		expect(json.solutions[0]!.prices[SELL_TOKEN]).toBe("1025000");
+	});
+
+	it("ranks alternatives by the midpoint rather than by full simulated delivery", async () => {
+		const candidateStore = new CandidateStore();
+		candidateStore.add(
+			sampleCandidate({ quoteBuyAmount: 1_000_000n, simulationBuyAmount: 1_050_000n }),
+		);
+		candidateStore.add(
+			sampleCandidate({ quoteBuyAmount: 1_030_000n, simulationBuyAmount: 1_030_000n }),
+		);
+		const json = await postSolve(createSolveApp(candidateStore), buildAuction());
+		expect(json.solutions).toHaveLength(1);
+		expect(json.solutions[0]!.prices[SELL_TOKEN]).toBe("1030000");
+	});
+
+	it.each([
+		{ simulationBuyAmount: 1_000_000n, expected: "1000000" },
+		{ simulationBuyAmount: 1_050_001n, expected: "1025000" },
+	])(
+		"handles equal output and rounds midpoint prices down: $simulationBuyAmount",
+		async ({ simulationBuyAmount, expected }) => {
+			const candidateStore = new CandidateStore();
+			candidateStore.add(sampleCandidate({ quoteBuyAmount: 1_000_000n, simulationBuyAmount }));
+			const json = await postSolve(createSolveApp(candidateStore), buildAuction());
+			expect(json.solutions).toHaveLength(1);
+			expect(json.solutions[0]!.prices[SELL_TOKEN]).toBe(expected);
+		},
+	);
+
+	it("rejects a gas cut that only full simulated delivery could cover", async () => {
+		const candidateStore = new CandidateStore();
+		candidateStore.add(
+			sampleCandidate({
+				minBuyAmount: 1_000_000n,
+				quoteBuyAmount: 1_000_000n,
+				simulationBuyAmount: 1_200_000n,
+			}),
+		);
+		const auction = buildAuction();
+		auction.effectiveGasPrice = "1";
+		auction.orders[0]!.buyAmount = "1000000";
+		auction.orders[0]!.fullBuyAmount = "1000000";
+		const json = await postSolve(createSolveApp(candidateStore), auction);
+		expect(json.solutions).toEqual([]);
 	});
 
 	it("uses simulated sell-order surplus to cover gas without changing the signed proposal", async () => {
@@ -216,7 +260,7 @@ describe("/solve pricing uses simulated sell-order delivery", () => {
 			sampleCandidate({
 				minBuyAmount: 1_000_000n,
 				quoteBuyAmount: 1_000_000n,
-				simulationBuyAmount: 1_200_000n,
+				simulationBuyAmount: 1_400_000n,
 			}),
 		);
 		const auction = buildAuction();
