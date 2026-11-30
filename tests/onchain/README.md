@@ -84,3 +84,18 @@ The hooks settlement tests (`it.todo`) need:
 - HooksTrampoline deployment via CREATE2 (bytecode is available in artifacts)
 - EIP-2612 permit signing for USDC (to grant vault-relayer allowance via pre-hook)
 - Settlement calldata with pre/post interactions routed through HooksTrampoline
+
+### Binance buy-token sweep (BNB fork)
+
+This test uses deployed Enso contracts on a disposable Anvil fork, rather than
+loading the offline-mode state. It requires an explicit BNB RPC URL:
+
+```sh
+RUN_ONCHAIN_TESTS=1 BNB_FORK_RPC_URL=https://bsc-dataseed.bnbchain.org \
+  pnpm test:onchain tests/onchain/src/binance-buy-token-sweep.test.ts
+```
+
+The test executes the generated approval, dynamic balance transfer, and
+revocation in one Multicall3 transaction with the same ordinary-CALL semantics
+as the trampoline. It checks nonzero and zero balances, allowance cleanup, and
+rollback on a subsequent failing call. It never broadcasts to BNB mainnet.

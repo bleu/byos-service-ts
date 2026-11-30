@@ -71,3 +71,35 @@ output and gas. Submission does not cancel older proposals for the same order;
 withdraw a specific candidate with the existing signed `DELETE /proposal/{id}`.
 The local live-order map tracks a refresh cooldown, not exclusive ownership of
 one proposal ID. HTTP 429 stops further submissions until the retry window.
+
+## Buy-token sweeping
+
+`SHOULD_SWEEP_BUY_TOKENS` defaults to `true`. When enabled, `WEIROLL_CONTRACT`
+is required and must point to an **EnsoRouter**, not the delegatecall-only
+Weiroll singleton used by CoW Shed. For BNB mainnet, use
+`0xF75584eF6673aD213a685a1B58Cc0330B8eA22Cf`
+([deployment record](https://github.com/EnsoBuild/shortcuts-client-contracts/blob/main/broadcast/EnsoRouterDeployer.s.sol/56/run-latest.json)).
+Startup resolves `shortcuts()` and checks that the executor has code and
+recognizes the configured router through `executor()`. Other chains require a
+compatible deployment on that chain. No deployment lookup runs while building routes.
+
+After the Binance swap, the route temporarily approves the executor, calls the
+router with a Weiroll program that reads `buyToken.balanceOf(trampoline)` and
+transfers that amount to settlement, then revokes the approval. These calls are
+atomic with the settlement. Approval must go to the resolved executor, not the
+router, and must be revoked because anyone can submit programs through the router.
+The sweep includes existing balances of that buy token. It does not sweep other
+tokens or native currency. The signed `minBuyAmount` and `quoteBuyAmount` stay at
+Binance's guaranteed minimum; additional delivery does not raise the clearing price.
+
+Set `SHOULD_SWEEP_BUY_TOKENS=false` to preserve the previous behavior: transfer
+only `minReceiveAmount` to settlement and leave surplus in the trampoline.
+`WEIROLL_CONTRACT` can be omitted when sweeping is disabled. Existing deployments
+must configure the router or explicitly disable sweeping before upgrading.
+
+Validate the deployed executor on a disposable BNB fork (requires Anvil):
+
+```sh
+RUN_ONCHAIN_TESTS=1 BNB_FORK_RPC_URL=https://bsc-dataseed.bnbchain.org \
+  pnpm test:onchain tests/onchain/src/binance-buy-token-sweep.test.ts
+```

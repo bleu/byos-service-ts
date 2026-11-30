@@ -17,6 +17,7 @@ import {
 import type pino from "pino";
 import { type Address, encodeFunctionData, erc20Abi, maxUint256 } from "viem";
 import type { BinanceClient } from "./binance-client.js";
+import { type BuyTokenSweep, encodeBuyTokenSweep } from "./buy-token-sweep.js";
 import type { Config } from "./config.js";
 
 /** Per-order refresh cooldown; individual alternatives remain owned by BYOS. */
@@ -38,6 +39,7 @@ class BinanceProvider implements RouteProvider {
 			Config,
 			"chainId" | "binanceSlippageBps" | "correlatedSlippageBps"
 		>,
+		private readonly buyTokenSweep?: BuyTokenSweep,
 	) {}
 
 	async quote(order: CandidateOrder): Promise<ProviderRoute | null> {
@@ -110,20 +112,27 @@ class BinanceProvider implements RouteProvider {
 				callData: swapTx.data,
 			});
 
-			// Binance sends buyTokens to userWalletAddress (trampoline), not to
-			// settlement. Transfer the guaranteed minimum to settlement so the
-			// Trampoline's floor check (settlement buy balance delta) passes.
-			// Any surplus above minReceiveAmount stays in the trampoline and can
-			// be recovered via claimToken.
-			interactions.push({
-				target: order.buyToken,
-				value: 0n,
-				callData: encodeFunctionData({
-					abi: erc20Abi,
-					functionName: "transfer",
-					args: [this.settlement, minBuyAmount],
-				}),
-			});
+			if (this.buyTokenSweep) {
+				interactions.push(
+					...encodeBuyTokenSweep(
+						this.buyTokenSweep,
+						order.buyToken,
+						this.trampoline,
+						this.settlement,
+					),
+				);
+			} else {
+				// Without sweeping, only the guaranteed minimum leaves the trampoline.
+				interactions.push({
+					target: order.buyToken,
+					value: 0n,
+					callData: encodeFunctionData({
+						abi: erc20Abi,
+						functionName: "transfer",
+						args: [this.settlement, minBuyAmount],
+					}),
+				});
+			}
 
 			routes.push({
 				quoteBuyAmount: minBuyAmount,
@@ -158,8 +167,18 @@ export class BinanceSubsolver {
 		private readonly logger: pino.Logger,
 		private readonly budget: RequestBudget,
 		private readonly orderFilter: OrderFilter,
+		buyTokenSweep?: BuyTokenSweep,
 	) {
-		this.provider = new BinanceProvider(binanceClient, trampoline, config.gpv2Settlement, config);
+		if (config.shouldSweepBuyTokens && !buyTokenSweep) {
+			throw new Error("Buy-token sweeping requires a resolved Weiroll executor");
+		}
+		this.provider = new BinanceProvider(
+			binanceClient,
+			trampoline,
+			config.gpv2Settlement,
+			config,
+			config.shouldSweepBuyTokens ? buyTokenSweep : undefined,
+		);
 	}
 
 	/** Refreshes proposal state; overlapping cycles share one in-progress read. */

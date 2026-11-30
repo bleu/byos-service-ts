@@ -2,9 +2,13 @@ import { byosDomain } from "@byos/common";
 import type { ByosClient, OrderbookOrder } from "@byos/subsolver-core";
 import { ByosRateLimitError, OrderFilter, RequestBudget } from "@byos/subsolver-core";
 import pino from "pino";
+import { decodeFunctionData, erc20Abi, maxUint256 } from "viem";
 import { describe, expect, it, vi } from "vitest";
+import { ensoRouterAbi } from "./abis/enso-router.js";
+import { ensoShortcutsAbi } from "./abis/enso-shortcuts.js";
 import type { BinanceClient } from "./binance-client.js";
 import { BinanceSubsolver } from "./binance-subsolver.js";
+import type { BuyTokenSweep } from "./buy-token-sweep.js";
 import type { Config } from "./config.js";
 
 const factory = "0x0000000000000000000000000000000000000001" as const;
@@ -12,6 +16,7 @@ const trampolineAddress = "0x0000000000000000000000000000000000000005" as const;
 const logger = pino({ level: "silent" });
 
 const config: Config = {
+	shouldSweepBuyTokens: false,
 	solvePort: 3001,
 	discoveryMethod: "orderbook",
 	discoveryUrl: "http://orderbook",
@@ -222,6 +227,7 @@ describe("Binance route alternatives", () => {
 			rateLimited?: boolean;
 			budget?: RequestBudget;
 			nativeSellValue?: bigint;
+			sweep?: BuyTokenSweep;
 		} = {},
 	) {
 		const quotes = ["long", "third", "broken", "short", "second", "duplicate", "below-limit"];
@@ -257,7 +263,7 @@ describe("Binance route alternatives", () => {
 			return submissionCount;
 		});
 		const solver = new BinanceSubsolver(
-			config,
+			{ ...config, shouldSweepBuyTokens: !!options.sweep, weirollContract: options.sweep?.router },
 			{
 				solvableOrders: async () => [
 					{ ...order(1), nativeSellValue: options.nativeSellValue ?? 10n ** 18n + 1n },
@@ -271,9 +277,60 @@ describe("Binance route alternatives", () => {
 			logger,
 			options.budget ?? new RequestBudget(),
 			new OrderFilter({ closeToExecutionTopN: 20 }),
+			options.sweep,
 		);
 		return { solver, submit };
 	}
+
+	it("preserves the fixed minimum transfer when sweeping is disabled", async () => {
+		const { solver, submit } = setup();
+		await solver.pollOnce(100n);
+		for (const [proposal] of submit.mock.calls) {
+			expect(proposal.interactions).toHaveLength(3);
+			expect(proposal.interactions[2]!.target).toBe(order(1).buyToken);
+			expect(
+				decodeFunctionData({ abi: erc20Abi, data: proposal.interactions[2]!.callData }),
+			).toEqual({
+				functionName: "transfer",
+				args: [config.gpv2Settlement, 110n],
+			});
+		}
+	});
+
+	it("sweeps each alternative with a temporary executor approval and preserves the signed quote", async () => {
+		const sweep: BuyTokenSweep = {
+			router: "0xF75584eF6673aD213a685a1B58Cc0330B8eA22Cf",
+			executor: "0x4Fe93ebC4Ce6Ae4f81601cC7Ce7139023919E003",
+		};
+		const { solver, submit } = setup({ sweep });
+		await solver.pollOnce(100n);
+		expect(submit).toHaveBeenCalledTimes(3);
+		for (const [proposal] of submit.mock.calls) {
+			expect(proposal).toMatchObject({ minBuyAmount: 110n, quoteBuyAmount: 110n });
+			expect(proposal.interactions).toHaveLength(5);
+			const [approve, execute, revoke] = proposal.interactions.slice(2);
+			if (!approve || !execute || !revoke) throw new Error("Missing sweep interactions");
+			expect(approve.target).toBe(order(1).buyToken);
+			expect(revoke.target).toBe(order(1).buyToken);
+			expect(decodeFunctionData({ abi: erc20Abi, data: approve.callData })).toEqual({
+				functionName: "approve",
+				args: [sweep.executor, maxUint256],
+			});
+			expect(decodeFunctionData({ abi: erc20Abi, data: revoke.callData })).toEqual({
+				functionName: "approve",
+				args: [sweep.executor, 0n],
+			});
+			expect(execute.target).toBe(sweep.router);
+			const route = decodeFunctionData({ abi: ensoRouterAbi, data: execute.callData });
+			expect(route.functionName).toBe("routeMulti");
+			if (route.functionName !== "routeMulti") throw new Error("expected routeMulti");
+			expect(route.args[0]).toEqual([]);
+			const program = decodeFunctionData({ abi: ensoShortcutsAbi, data: route.args[1] });
+			expect(program.functionName).toBe("executeShortcut");
+			if (program.functionName !== "executeShortcut") throw new Error("expected executeShortcut");
+			expect(program.args[2]).toHaveLength(2);
+		}
+	});
 
 	it("submits three distinct viable routes with the shortest calldata, despite a failed build", async () => {
 		const { solver, submit } = setup();
