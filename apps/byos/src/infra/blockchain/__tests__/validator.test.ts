@@ -362,6 +362,15 @@ describe("SimulationValidator native-buy settlement", () => {
 });
 
 describe("SimulationValidator profitability gate", () => {
+	it("accepts sell-order surplus observed above a breakeven signed quote", async () => {
+		const proposal = submittedProposal();
+		const record = sampleRecord(sampleOrder({ buyAmount: proposal.quoteBuyAmount }));
+		setupAuctionState(record);
+		const delta = proposal.quoteBuyAmount + 10_000n;
+		const verdict = await validatorAt(fakeNode({ delta })).validate(proposal);
+		expect(verdict).toMatchObject({ kind: "accept", simulation: { simulationBuyAmount: delta } });
+	});
+
 	it("zero-surplus first simulation rejects as unprofitable", async () => {
 		// Order limit equal to the proposal's buy amount: zero surplus. With a
 		// zero gas price the score is exactly 0, which must NOT exceed the
@@ -467,7 +476,7 @@ describe("SimulationValidator", () => {
 
 	it("accept verdict includes simulationBuyAmount from Executed event", async () => {
 		const proposal = submittedProposal();
-		const delta = proposal.quoteBuyAmount + 5_000n; // delta > quote → effectiveBuyAmount = quote
+		const delta = proposal.quoteBuyAmount + 5_000n; // Sell-order pricing includes delivery above the signed quote.
 		const record = sampleRecord(sampleOrder({ buyAmount: proposal.quoteBuyAmount - 10_000n }));
 		const node = fakeNode({ delta });
 		setupAuctionState(record);

@@ -5,7 +5,7 @@ import type { Address, Hex, PublicClient } from "viem";
 import { decodeErrorResult, decodeEventLog, parseAbi } from "viem";
 import { availableCollateral, penaltyCap, perProposalCL } from "../../domain/collateral.js";
 import { checkEnvelope, checkProposalSlippage } from "../../domain/order.js";
-import { effectiveBuyAmount, type Proposal } from "../../domain/proposal.js";
+import { buyAmountForPricing, type Proposal } from "../../domain/proposal.js";
 import {
 	type Candidate,
 	ESCROW_GAS_ESTIMATION,
@@ -232,7 +232,7 @@ export class SimulationValidator implements ValidateProposal {
 			orderSell: record.order.sellAmount,
 			orderBuy: record.order.buyAmount,
 			proposalSell: proposal.sellAmount,
-			proposalBuy: effectiveBuyAmount(proposal),
+			proposalBuy: buyAmountForPricing(proposal, isSellOrder),
 			isSellOrder,
 			gasCost,
 		};
@@ -614,7 +614,7 @@ export class SimulationValidator implements ValidateProposal {
 		}
 
 		// Step 10: Profitability gate (first validation only).
-		// effectiveBuyAmount() inside profitability() uses simulationBuyAmount
+		// buyAmountForPricing() inside profitability() uses simulationBuyAmount
 		// once it is set on the proposal — we attach it here temporarily.
 		const proposalWithSim: Proposal = { ...proposal, simulationBuyAmount };
 		if (proposal.status === "submitted") {

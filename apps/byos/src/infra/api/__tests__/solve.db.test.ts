@@ -1,5 +1,7 @@
+import { TrampolineAbi } from "@byos/common";
 import { Hono } from "hono";
 import type { Address, Hex } from "viem";
+import { decodeFunctionData } from "viem";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDb, type TestContext } from "../../../../test/setup.js";
 import { nativeBuyAuctionOrder } from "../../blockchain/__tests__/fixtures/native-buy-order.js";
@@ -113,12 +115,13 @@ async function postSolve(app: Hono, body: unknown) {
 	return res.json() as Promise<{
 		solutions: Array<{
 			prices: Record<string, string>;
+			trades: Array<{ executedAmount: string; fee: string }>;
 			interactions: Array<{ target: string; callData: string }>;
 		}>;
 	}>;
 }
 
-describe("/solve clearing price uses effectiveBuyAmount", () => {
+describe("/solve pricing uses simulated sell-order delivery", () => {
 	it("leaves native-buy unwrapping to the driver and returns wrapped-token prices", async () => {
 		const sellToken = nativeBuyAuctionOrder.sellToken.toLowerCase() as Address;
 		const buyToken = nativeBuyAuctionOrder.buyToken.toLowerCase() as Address;
@@ -171,9 +174,9 @@ describe("/solve clearing price uses effectiveBuyAmount", () => {
 		expect(prices[SELL_TOKEN]).not.toBe("1000000");
 	});
 
-	it("uses quoteBuyAmount as clearing price when simulationBuyAmount is higher", async () => {
+	it("uses simulationBuyAmount as clearing price when it exceeds quoteBuyAmount", async () => {
 		const quoteBuyAmount = 1_000_000n;
-		const simulationBuyAmount = 1_050_000n; // route over-delivered — quote is still the commitment
+		const simulationBuyAmount = 1_050_000n; // route delivers output above the signed quote
 
 		const candidateStore = new CandidateStore();
 		const candidate = sampleCandidate({
@@ -190,9 +193,89 @@ describe("/solve clearing price uses effectiveBuyAmount", () => {
 
 		expect(json.solutions).toHaveLength(1);
 		const prices = json.solutions[0]!.prices;
-		// Over-delivery: effectiveBuyAmount falls back to quoteBuyAmount
-		expect(prices[SELL_TOKEN]).toBe("1000000");
+		// The simulated delivery, including over-delivery, sets the sell-order price.
+		expect(prices[SELL_TOKEN]).toBe("1050000");
 	});
+
+	it("ranks sell-order alternatives by simulation even when their quotes rank oppositely", async () => {
+		const candidateStore = new CandidateStore();
+		candidateStore.add(
+			sampleCandidate({ quoteBuyAmount: 1_000_000n, simulationBuyAmount: 1_050_000n }),
+		);
+		candidateStore.add(
+			sampleCandidate({ quoteBuyAmount: 1_020_000n, simulationBuyAmount: 1_020_000n }),
+		);
+		const json = await postSolve(createSolveApp(candidateStore), buildAuction());
+		expect(json.solutions).toHaveLength(1);
+		expect(json.solutions[0]!.prices[SELL_TOKEN]).toBe("1050000");
+	});
+
+	it("uses simulated sell-order surplus to cover gas without changing the signed proposal", async () => {
+		const candidateStore = new CandidateStore();
+		candidateStore.add(
+			sampleCandidate({
+				minBuyAmount: 1_000_000n,
+				quoteBuyAmount: 1_000_000n,
+				simulationBuyAmount: 1_200_000n,
+			}),
+		);
+		const auction = buildAuction();
+		auction.effectiveGasPrice = "1";
+		auction.orders[0]!.buyAmount = "1000000";
+		auction.orders[0]!.fullBuyAmount = "1000000";
+		const json = await postSolve(createSolveApp(candidateStore), auction);
+		expect(json.solutions).toHaveLength(1);
+		const solution = json.solutions[0]!;
+		expect(solution.prices[SELL_TOKEN]).toBe("1200000");
+		expect(solution.trades[0]).toMatchObject({ fee: "130000", executedAmount: "870000" });
+		const execute = decodeFunctionData({
+			abi: TrampolineAbi,
+			data: solution.interactions[1]!.callData as Hex,
+		});
+		expect(execute.functionName).toBe("execute");
+		if (execute.functionName !== "execute") throw new Error("expected trampoline execute");
+		expect(execute.args[0]).toMatchObject({ minBuyAmount: 1_000_000n, quoteBuyAmount: 1_000_000n });
+	});
+
+	it.each([0n, 699_999n])(
+		"does not price a sell order above simulated delivery %s",
+		async (simulationBuyAmount) => {
+			const candidateStore = new CandidateStore();
+			candidateStore.add(sampleCandidate({ simulationBuyAmount }));
+			const json = await postSolve(createSolveApp(candidateStore), buildAuction());
+			expect(json.solutions).toEqual([]);
+		},
+	);
+
+	it.each([false, true])(
+		"preserves exact-output buy-order prices with excess output (partial: %s)",
+		async (partiallyFillable) => {
+			const candidateStore = new CandidateStore();
+			candidateStore.add(
+				sampleCandidate({
+					minBuyAmount: 1_000_000n,
+					quoteBuyAmount: 1_000_000n,
+					simulationBuyAmount: 1_050_000n,
+				}),
+			);
+			const auction = buildAuction();
+			Object.assign(auction.orders[0]!, {
+				kind: "buy",
+				sellAmount: "1500000",
+				fullSellAmount: "1500000",
+				buyAmount: "1000000",
+				fullBuyAmount: "1000000",
+				partiallyFillable,
+			});
+			const json = await postSolve(createSolveApp(candidateStore), auction);
+			expect(json.solutions).toHaveLength(1);
+			expect(json.solutions[0]!.prices).toEqual({
+				[SELL_TOKEN]: "1000000",
+				[BUY_TOKEN]: "1000000",
+			});
+			expect(json.solutions[0]!.trades[0]!.executedAmount).toBe("1000000");
+		},
+	);
 
 	it("uses quoteBuyAmount as clearing price when simulationBuyAmount is null", async () => {
 		const quoteBuyAmount = 1_000_000n;
@@ -210,7 +293,7 @@ describe("/solve clearing price uses effectiveBuyAmount", () => {
 
 		expect(json.solutions).toHaveLength(1);
 		const prices = json.solutions[0]!.prices;
-		// effectiveBuyAmount falls back to quoteBuyAmount when simulationBuyAmount is null
+		// Legacy candidates without simulation data keep their quote fallback.
 		expect(prices[SELL_TOKEN]).toBe("1000000");
 	});
 });

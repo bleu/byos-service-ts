@@ -41,27 +41,24 @@ export interface Proposal {
 	/** Clearing prices map at settlement time: { [tokenAddress]: decimalString } */
 	clearingPrices: Record<string, string> | null;
 	/**
-	 * Buy token amount received by the trampoline during simulation (Executed._delta).
+	 * Buy-token increase at settlement during simulation (Executed._delta).
 	 * Null for proposals validated before this feature or that failed before simulation.
 	 */
 	simulationBuyAmount: bigint | null;
 }
 
 /**
- * The effective buy amount for scoring and clearing price computation.
- * Uses simulationBuyAmount when it is lower than quoteBuyAmount — the simulation
- * is the source of truth for what the route actually delivered, so we never
- * promise more than we observed. Falls back to quoteBuyAmount when simulationBuyAmount
- * is null (pre-feature proposals or proposals that failed before simulation).
+ * Price sell orders from observed settlement delivery, including output above the
+ * signed quote. Legacy rows without a simulation retain their quote fallback.
+ * Buy orders fix the output: capping at the quote avoids reducing user input
+ * below the sell amount consumed by a route that over-delivers buy tokens.
  */
-export function effectiveBuyAmount(proposal: Proposal): bigint {
-	if (
-		proposal.simulationBuyAmount !== null &&
-		proposal.simulationBuyAmount < proposal.quoteBuyAmount
-	) {
-		return proposal.simulationBuyAmount;
-	}
-	return proposal.quoteBuyAmount;
+export function buyAmountForPricing(
+	proposal: Pick<Proposal, "simulationBuyAmount" | "quoteBuyAmount">,
+	isSellOrder: boolean,
+): bigint {
+	const simulated = proposal.simulationBuyAmount ?? proposal.quoteBuyAmount;
+	return isSellOrder || simulated < proposal.quoteBuyAmount ? simulated : proposal.quoteBuyAmount;
 }
 
 /** What the driver reported about a settlement. */
