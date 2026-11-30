@@ -17,6 +17,7 @@ import { createPublicClient, createWalletClient, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { BinanceClient } from "./binance-client.js";
 import { BinanceSubsolver } from "./binance-subsolver.js";
+import { resolveBuyTokenSweep } from "./buy-token-sweep.js";
 import { parseConfig } from "./config.js";
 
 async function main() {
@@ -27,6 +28,7 @@ async function main() {
 	});
 	const transport = http(config.rpcUrl);
 	const publicClient = createPublicClient({ transport });
+	const buyTokenSweep = await resolveBuyTokenSweep(config, publicClient);
 	const account = privateKeyToAccount(config.privateKey);
 	const trampoline = await publicClient.readContract({
 		address: config.trampolineFactory,
@@ -71,6 +73,7 @@ async function main() {
 		logger,
 		new RequestBudget(config.byosRequestsPerMinute, config.byosReadReserve),
 		orderFilter,
+		buyTokenSweep,
 	);
 	await subsolver.synchronize(BigInt(Math.floor(Date.now() / 1000)));
 	if (config.discoveryMethod === "solve" && solveClient) {

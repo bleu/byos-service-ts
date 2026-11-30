@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseConfig } from "./config.js";
 
 const base = {
+	SHOULD_SWEEP_BUY_TOKENS: "false",
 	BINANCE_API_KEY: "key",
 	BINANCE_SECRET_KEY: "secret",
 	DISCOVERY_METHOD: "solve",
@@ -100,6 +101,45 @@ describe("health listener config", () => {
 			expect(parseConfig(env)).toMatchObject({ solvePort: 3001 });
 			expect(parseConfig({ ...env, SOLVE_PORT: "3002" })).toMatchObject({ solvePort: 3002 });
 			expect(() => parseConfig({ ...env, SOLVE_PORT: "0" })).toThrow(/SOLVE_PORT/);
+		},
+	);
+});
+
+describe("buy-token sweep config", () => {
+	const env = { ...base, SUBSOLVER_BEARER: "secret", SHOULD_SWEEP_BUY_TOKENS: undefined };
+	const router = "0xF75584eF6673aD213a685a1B58Cc0330B8eA22Cf";
+
+	it("defaults to enabled and requires WEIROLL_CONTRACT", () => {
+		expect(() => parseConfig(env)).toThrow(/WEIROLL_CONTRACT/);
+		expect(parseConfig({ ...env, WEIROLL_CONTRACT: router })).toMatchObject({
+			shouldSweepBuyTokens: true,
+			weirollContract: router,
+		});
+	});
+
+	it("requires the contract when explicitly enabled", () => {
+		expect(() => parseConfig({ ...env, SHOULD_SWEEP_BUY_TOKENS: "true" })).toThrow(
+			/WEIROLL_CONTRACT/,
+		);
+	});
+
+	it("allows disabling without a Weiroll contract", () => {
+		expect(parseConfig({ ...env, SHOULD_SWEEP_BUY_TOKENS: "false" })).toMatchObject({
+			shouldSweepBuyTokens: false,
+			weirollContract: undefined,
+		});
+	});
+
+	it.each(["", "yes", "1", "TRUE"])("rejects an invalid sweep flag %s", (flag) => {
+		expect(() =>
+			parseConfig({ ...env, SHOULD_SWEEP_BUY_TOKENS: flag, WEIROLL_CONTRACT: router }),
+		).toThrow(/SHOULD_SWEEP_BUY_TOKENS/);
+	});
+
+	it.each(["", "not-an-address", "0x0000000000000000000000000000000000000000"])(
+		"rejects invalid Weiroll address %s",
+		(address) => {
+			expect(() => parseConfig({ ...env, WEIROLL_CONTRACT: address })).toThrow(/WEIROLL_CONTRACT/);
 		},
 	);
 });

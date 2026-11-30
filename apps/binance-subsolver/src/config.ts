@@ -1,5 +1,5 @@
 import { DEFAULT_CORRELATED_SLIPPAGE_BPS } from "@byos/subsolver-core";
-import { type Address, isAddress } from "viem";
+import { type Address, isAddress, zeroAddress } from "viem";
 import { z } from "zod";
 
 const addressSchema = z.string().refine(isAddress, { message: "must be a valid address" });
@@ -15,6 +15,12 @@ const envSchema = z.object({
 	BINANCE_API_KEY: z.string(),
 	BINANCE_SECRET_KEY: z.string(),
 	GPV2_SETTLEMENT: addressSchema,
+	SHOULD_SWEEP_BUY_TOKENS: z.enum(["true", "false"]).default("true"),
+	WEIROLL_CONTRACT: addressSchema
+		.refine((value) => value !== zeroAddress, {
+			message: "must not be the zero address",
+		})
+		.optional(),
 	BINANCE_SLIPPAGE_BPS: z.coerce.number().int().min(0).max(10_000).default(50),
 	CORRELATED_SLIPPAGE_BPS: z.coerce
 		.number()
@@ -51,6 +57,8 @@ interface BaseConfig {
 	binanceApiKey: string;
 	binanceSecretKey: string;
 	gpv2Settlement: Address;
+	shouldSweepBuyTokens: boolean;
+	weirollContract?: Address;
 	binanceSlippageBps: number;
 	correlatedSlippageBps: number;
 	binanceQuoteConcurrency: number;
@@ -81,6 +89,9 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
 	if (result.data.DISCOVERY_METHOD !== "solve" && !result.data.DISCOVERY_URL) {
 		throw new Error("DISCOVERY_URL is required for orderbook and aws discovery methods");
 	}
+	if (result.data.SHOULD_SWEEP_BUY_TOKENS === "true" && !result.data.WEIROLL_CONTRACT) {
+		throw new Error("WEIROLL_CONTRACT is required when SHOULD_SWEEP_BUY_TOKENS=true (the default)");
+	}
 	const base = {
 		solvePort: result.data.SOLVE_PORT,
 		discoveryUrl: result.data.DISCOVERY_URL ?? "",
@@ -96,6 +107,8 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
 		binanceApiKey: result.data.BINANCE_API_KEY,
 		binanceSecretKey: result.data.BINANCE_SECRET_KEY,
 		gpv2Settlement: result.data.GPV2_SETTLEMENT as Address,
+		shouldSweepBuyTokens: result.data.SHOULD_SWEEP_BUY_TOKENS === "true",
+		weirollContract: result.data.WEIROLL_CONTRACT as Address | undefined,
 		binanceSlippageBps: result.data.BINANCE_SLIPPAGE_BPS,
 		correlatedSlippageBps: result.data.CORRELATED_SLIPPAGE_BPS,
 		binanceQuoteConcurrency: result.data.BINANCE_QUOTE_CONCURRENCY,

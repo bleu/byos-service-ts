@@ -36,6 +36,7 @@ function order(index: number, buyAmount: string, kind = "sell") {
 
 function setup() {
 	const config = parseConfig({
+		SHOULD_SWEEP_BUY_TOKENS: "false",
 		BINANCE_API_KEY: "key",
 		BINANCE_SECRET_KEY: "secret",
 		DISCOVERY_METHOD: "solve",
