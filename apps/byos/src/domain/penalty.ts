@@ -1,4 +1,11 @@
 import type { Address, Hex } from "viem";
+import type { Proposal } from "./proposal.js";
+
+/** The signed terms a settled proposal's Executed event must carry. */
+export type ExecutedExpectation = Pick<
+	Proposal,
+	"subSolver" | "orderUidHash" | "minBuyAmount" | "quoteBuyAmount"
+>;
 
 /** The chain edge the penalty loop drives — Rust's DebitEscrow trait. */
 export interface DebitEscrow {
@@ -13,7 +20,8 @@ export interface DebitEscrow {
 	broadcastSignedDebit: (rawTransaction: Hex) => Promise<Hex>;
 	/** Returns null while the node cannot yet establish an outcome. */
 	debitOutcome: (hash: Hex) => Promise<"succeeded" | "reverted" | null>;
-	readExecutedDelta(txHash: Hex, orderUidHash: Hex): Promise<bigint>;
+	/** Delivered amount from the sub-solver's own Trampoline; any other emitter is ignored. */
+	readExecutedDelta(txHash: Hex, expected: ExecutedExpectation): Promise<bigint>;
 }
 
 /** Reverted settlement debit = settlement's on-chain cost + c_l. */

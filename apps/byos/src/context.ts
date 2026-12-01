@@ -209,7 +209,7 @@ export async function buildContext(config: Config, logger: Logger): Promise<AppC
 	// Operator
 	const account = privateKeyToAccount(config.OPERATOR_PRIVATE_KEY as Hex);
 	const walletClient = createWalletClient({ account, chain, transport });
-	const operator = new EscrowOperator(walletClient, publicClient, escrowAddress);
+	const operator = new EscrowOperator(walletClient, publicClient, escrowAddress, trampolineFactory);
 	logger.info("escrow operator configured");
 
 	// Setup job schedulers
