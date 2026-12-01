@@ -357,7 +357,7 @@ export async function runBufferDebits(
 
 		let delta: bigint;
 		try {
-			delta = await operator.readExecutedDelta(proposal.settlementTxHash, proposal.orderUidHash);
+			delta = await operator.readExecutedDelta(proposal.settlementTxHash, proposal);
 		} catch (e) {
 			noteDebitFailure(attempts, proposal.id, e, "readExecutedDelta", logger);
 			continue;

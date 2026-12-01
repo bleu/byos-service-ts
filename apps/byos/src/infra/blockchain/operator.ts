@@ -1,14 +1,18 @@
-import { EscrowAbi, TrampolineAbi } from "@byos/common";
+import { EscrowAbi, TrampolineAbi, TrampolineFactoryAbi } from "@byos/common";
 import type { Address, Hex, PublicClient, WalletClient } from "viem";
 import { decodeEventLog, encodeFunctionData, keccak256 } from "viem";
+import type { ExecutedExpectation } from "../../domain/penalty.js";
 
 const CONFIRMATION_TIMEOUT = 120_000; // 120 seconds
 
 export class EscrowOperator {
+	private trampolineCache = new Map<string, Address>();
+
 	constructor(
 		private readonly walletClient: WalletClient,
 		private readonly publicClient: PublicClient,
 		private readonly escrowAddress: Address,
+		private readonly trampolineFactory: Address,
 	) {}
 
 	/** Fetches the on-chain cost of a settlement transaction (gasUsed × effectiveGasPrice). */
@@ -68,26 +72,62 @@ export class EscrowOperator {
 		}
 	}
 
-	/** Reads the delivered delta from the Executed event in a settlement tx receipt. */
-	async readExecutedDelta(txHash: Hex, orderUidHash: Hex): Promise<bigint> {
+	/**
+	 * Reads the delivered delta from the sub-solver's own Trampoline in a settlement
+	 * receipt. Any contract can emit an Executed-shaped log — the route's interactions
+	 * and the order's pre-hooks run in the same tx — so only the instance at the
+	 * factory's CREATE2 address is trusted, and it must carry the proposal's signed terms.
+	 */
+	async readExecutedDelta(txHash: Hex, expected: ExecutedExpectation): Promise<bigint> {
 		const receipt = await this.publicClient.getTransactionReceipt({ hash: txHash });
+		if (receipt.status !== "success") throw new Error(`Settlement tx ${txHash} did not succeed`);
+		const trampoline = (await this.resolveTrampoline(expected.subSolver)).toLowerCase();
+
+		const events = [];
 		for (const log of receipt.logs) {
+			if (log.address.toLowerCase() !== trampoline) continue;
 			try {
-				const event = decodeEventLog({
-					abi: TrampolineAbi,
-					data: log.data,
-					topics: log.topics,
-				});
-				if (
-					event.eventName === "Executed" &&
-					(event.args as { _orderUidHash: Hex })._orderUidHash === orderUidHash
-				) {
-					return (event.args as { _delta: bigint })._delta;
-				}
+				events.push(
+					decodeEventLog({
+						abi: TrampolineAbi,
+						eventName: "Executed",
+						data: log.data,
+						topics: log.topics,
+					}).args,
+				);
 			} catch {
-				// Not an Executed event from the Trampoline ABI, skip
+				// Another Trampoline event, skip
 			}
 		}
-		throw new Error(`No Executed event for ${orderUidHash} found in tx ${txHash}`);
+		const [event] = events;
+		if (!event || events.length !== 1) {
+			throw new Error(
+				`Expected one Executed from trampoline ${trampoline} in tx ${txHash}, found ${events.length}`,
+			);
+		}
+		if (
+			event._orderUidHash.toLowerCase() !== expected.orderUidHash.toLowerCase() ||
+			event._floor !== expected.minBuyAmount ||
+			event._ceiling !== expected.quoteBuyAmount
+		) {
+			throw new Error(`Executed in tx ${txHash} does not match the proposal's signed terms`);
+		}
+		return event._delta;
+	}
+
+	private async resolveTrampoline(subSolver: Address): Promise<Address> {
+		const key = subSolver.toLowerCase();
+		const cached = this.trampolineCache.get(key);
+		if (cached) return cached;
+
+		const trampoline = await this.publicClient.readContract({
+			address: this.trampolineFactory,
+			abi: TrampolineFactoryAbi,
+			functionName: "addressOf",
+			args: [subSolver],
+		});
+
+		this.trampolineCache.set(key, trampoline);
+		return trampoline;
 	}
 }

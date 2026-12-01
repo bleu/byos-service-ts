@@ -1,9 +1,13 @@
-import { EscrowAbi } from "@byos/common";
+import { EscrowAbi, TrampolineAbi, TrampolineFactoryAbi } from "@byos/common";
 import {
+	type Address,
 	createPublicClient,
 	createWalletClient,
 	custom,
 	decodeFunctionData,
+	encodeAbiParameters,
+	encodeEventTopics,
+	encodeFunctionResult,
 	type Hex,
 	parseTransaction,
 } from "viem";
@@ -12,12 +16,54 @@ import { describe, expect, it } from "vitest";
 import { EscrowOperator } from "../operator.js";
 
 const ESCROW = "0x00000000000000000000000000000000000000ee";
+const FACTORY = "0x00000000000000000000000000000000000000fa";
+const TRAMPOLINE = "0x00000000000000000000000000000000000000a1";
+const ROUTE_CONTRACT = "0x00000000000000000000000000000000000000c0";
 const SUB_SOLVER = "0x0000000000000000000000000000000000000001";
 const SETTLEMENT_TX: Hex = `0x${"22".repeat(32)}`;
 const DEBIT_TX: Hex = `0x${"77".repeat(32)}`;
 const DEBIT_AMOUNT = 16_000_000_000_000_000n; // 0.006 gas + 0.010 c_l
+const ORDER_UID_HASH: Hex = `0x${"0d".repeat(32)}`;
+const EXPECTED = {
+	subSolver: SUB_SOLVER as Address,
+	orderUidHash: ORDER_UID_HASH,
+	minBuyAmount: 990n,
+	quoteBuyAmount: 1_000n,
+};
 
-function receiptBody(hash: Hex, gasUsed: bigint, effectiveGasPrice: bigint, succeeded: boolean) {
+interface RpcLog {
+	address: Address;
+	topics: Hex[];
+	data: Hex;
+}
+
+/** An Executed-shaped log; `emitter` is whoever emitted it, genuine or not. */
+function executedLog(
+	emitter: Address,
+	delta: bigint,
+	terms: { orderUidHash?: Hex; floor?: bigint; ceiling?: bigint } = {},
+): RpcLog {
+	return {
+		address: emitter,
+		topics: encodeEventTopics({
+			abi: TrampolineAbi,
+			eventName: "Executed",
+			args: { _orderUidHash: terms.orderUidHash ?? ORDER_UID_HASH },
+		}) as Hex[],
+		data: encodeAbiParameters(
+			[{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }],
+			[delta, terms.floor ?? EXPECTED.minBuyAmount, terms.ceiling ?? EXPECTED.quoteBuyAmount],
+		),
+	};
+}
+
+function receiptBody(
+	hash: Hex,
+	gasUsed: bigint,
+	effectiveGasPrice: bigint,
+	succeeded: boolean,
+	logs: RpcLog[] = [],
+) {
 	return {
 		transactionHash: hash,
 		transactionIndex: "0x0",
@@ -29,7 +75,15 @@ function receiptBody(hash: Hex, gasUsed: bigint, effectiveGasPrice: bigint, succ
 		gasUsed: `0x${gasUsed.toString(16)}`,
 		effectiveGasPrice: `0x${effectiveGasPrice.toString(16)}`,
 		contractAddress: null,
-		logs: [],
+		logs: logs.map((log, i) => ({
+			...log,
+			blockHash: `0x${"bb".repeat(32)}`,
+			blockNumber: "0x10",
+			transactionHash: hash,
+			transactionIndex: "0x0",
+			logIndex: `0x${i.toString(16)}`,
+			removed: false,
+		})),
 		logsBloom: `0x${"00".repeat(256)}`,
 		status: succeeded ? "0x1" : "0x0",
 		type: "0x2",
@@ -42,7 +96,12 @@ function receiptBody(hash: Hex, gasUsed: bigint, effectiveGasPrice: bigint, succ
  * debit (capturing its raw bytes), and confirms it as DEBIT_TX — reverted
  * when `debitSucceeds` is false.
  */
-function fakeNode(opts?: { debitSucceeds?: boolean; nullReceipts?: boolean }) {
+function fakeNode(opts?: {
+	debitSucceeds?: boolean;
+	nullReceipts?: boolean;
+	settlementLogs?: RpcLog[];
+	settlementSucceeds?: boolean;
+}) {
 	const sent: { raw: Hex | null } = { raw: null };
 	let blockNumber = 0x10;
 
@@ -90,6 +149,13 @@ function fakeNode(opts?: { debitSucceeds?: boolean; nullReceipts?: boolean }) {
 					transactionsRoot: `0x${"00".repeat(32)}`,
 					uncles: [],
 				};
+			case "eth_call":
+				// The only read the operator makes: TrampolineFactory.addressOf.
+				return encodeFunctionResult({
+					abi: TrampolineFactoryAbi,
+					functionName: "addressOf",
+					result: TRAMPOLINE,
+				});
 			case "eth_sendRawTransaction":
 				sent.raw = (params as [Hex])[0];
 				return DEBIT_TX;
@@ -98,7 +164,13 @@ function fakeNode(opts?: { debitSucceeds?: boolean; nullReceipts?: boolean }) {
 				const hash = (params as [Hex])[0];
 				if (hash === SETTLEMENT_TX) {
 					// 200_000 gas at 30 gwei: 0.006 ETH on-chain cost.
-					return receiptBody(SETTLEMENT_TX, 200_000n, 30_000_000_000n, true);
+					return receiptBody(
+						SETTLEMENT_TX,
+						200_000n,
+						30_000_000_000n,
+						opts?.settlementSucceeds !== false,
+						opts?.settlementLogs,
+					);
 				}
 				return receiptBody(DEBIT_TX, 50_000n, 1_000_000_000n, opts?.debitSucceeds !== false);
 			}
@@ -114,7 +186,7 @@ function operatorAt(transport: ReturnType<typeof custom>): EscrowOperator {
 	const account = privateKeyToAccount(`0x${"11".repeat(32)}`);
 	const publicClient = createPublicClient({ transport, pollingInterval: 10 });
 	const walletClient = createWalletClient({ account, transport });
-	return new EscrowOperator(walletClient, publicClient, ESCROW);
+	return new EscrowOperator(walletClient, publicClient, ESCROW, FACTORY);
 }
 
 describe("EscrowOperator", () => {
@@ -159,5 +231,55 @@ describe("EscrowOperator", () => {
 		const node = fakeNode({ nullReceipts: true });
 
 		await expect(operatorAt(node.transport).settlementCost(SETTLEMENT_TX)).rejects.toThrow();
+	});
+});
+
+describe("EscrowOperator.readExecutedDelta", () => {
+	const read = (opts: Parameters<typeof fakeNode>[0]) =>
+		operatorAt(fakeNode(opts).transport).readExecutedDelta(SETTLEMENT_TX, EXPECTED);
+
+	it("reads the delta from the sub-solver's own trampoline", async () => {
+		await expect(read({ settlementLogs: [executedLog(TRAMPOLINE, 995n)] })).resolves.toBe(995n);
+	});
+
+	it("ignores a forged Executed emitted by the route before the real one", async () => {
+		// The route runs inside execute(), so its logs precede the trampoline's.
+		const settlementLogs = [executedLog(ROUTE_CONTRACT, 2n ** 200n), executedLog(TRAMPOLINE, 995n)];
+
+		await expect(read({ settlementLogs })).resolves.toBe(995n);
+	});
+
+	it("ignores a forged zero-delta Executed from an order pre-hook", async () => {
+		const settlementLogs = [executedLog(ROUTE_CONTRACT, 0n), executedLog(TRAMPOLINE, 995n)];
+
+		await expect(read({ settlementLogs })).resolves.toBe(995n);
+	});
+
+	it("rejects when only a forged emitter is present", async () => {
+		await expect(read({ settlementLogs: [executedLog(ROUTE_CONTRACT, 995n)] })).rejects.toThrow(
+			/found 0/,
+		);
+	});
+
+	it("rejects more than one Executed from the trampoline", async () => {
+		const settlementLogs = [executedLog(TRAMPOLINE, 995n), executedLog(TRAMPOLINE, 995n)];
+
+		await expect(read({ settlementLogs })).rejects.toThrow(/found 2/);
+	});
+
+	it.each([
+		["order uid hash", { orderUidHash: `0x${"0e".repeat(32)}` as Hex }],
+		["floor", { floor: 1n }],
+		["ceiling", { ceiling: 1n }],
+	])("rejects an Executed whose %s differs from the signed proposal", async (_, terms) => {
+		await expect(read({ settlementLogs: [executedLog(TRAMPOLINE, 995n, terms)] })).rejects.toThrow(
+			/signed terms/,
+		);
+	});
+
+	it("rejects a settlement that did not succeed", async () => {
+		await expect(
+			read({ settlementLogs: [executedLog(TRAMPOLINE, 995n)], settlementSucceeds: false }),
+		).rejects.toThrow(/did not succeed/);
 	});
 });
