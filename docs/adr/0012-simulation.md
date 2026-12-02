@@ -1,6 +1,6 @@
 # Simulation
 
-Status: accepted; revised 2026-11-23 (callTracer availability fallback)
+Status: accepted; revised 2026-12-02 (BNB simulation time and replay context)
 
 Sell-order quote-cap rationale superseded by [ADR-0024](0024-simulation-based-sell-pricing.md). Other decisions remain in effect.
 
@@ -58,17 +58,47 @@ A failed outer settlement or flash loan wrapper remains a simulation failure.
 
 This adds two RPC requests only when the preferred method is unavailable. A trace
 without a usable `Executed` event still cannot become a candidate. Gas estimation
-alone is never enough to accept a proposal. Exact replay remains best-effort since
-each request uses `latest`.
+alone is never enough to accept a proposal. Trace-fallback replay remains best-effort since
+estimation and tracing each use `latest`; saved records identify the RPC method.
 
-### Why simulate at latest
+### Base state, simulated time, and replay context
 
-Avalanche staging's RPC rejected an explicit block number with `unsupported block
-number`, preventing proposals from reaching simulation. Use `latest` so the RPC
-chooses its current head rather than requiring support for numbered simulation
-state. Retain the head observed immediately before dispatch as a best-effort replay
-reference for diagnostics. Replay is approximate: the head may advance, or requests
-may reach different provider nodes, between the head read and simulation.
+On BNB, fetch the latest block header and pin `eth_simulateV1` to that block
+number, with `blockOverrides.time = base.timestamp + 1`. This deliberately tests
+near-current route viability rather than inheriting the RPC's implicit +12-second
+time advance. Other chains retain their existing default time policy.
+
+The distinction matters for time-sensitive price providers. Historical replay of
+the first 50 December 1 `simFailed` records reproduced twelve
+`PriceProviderFailed(bytes)` diagnostics with the RPC's default +12 seconds.
+Changing only time to base+1 removed that error in all twelve; nine simulations
+then succeeded, while three hit independent route failures. This does not prove
+those nine routes would remain valid until mining, and the simulation is not a
+promise of a twelve-second execution horizon. Geth documents the default at
+https://geth.ethereum.org/docs/interacting-with-geth/rpc/ns-eth#eth_simulatev1.
+
+Avalanche staging's RPC rejected explicit block numbers with `unsupported block
+number`. Preserve `latest` for non-BNB chains. When `eth_simulateV1` returns its
+synthetic block header, persist its actual timestamp, number, and parent hash;
+the base-state number is the simulated number minus one. This avoids recording
+the preliminary observed head as if it were the actual parent when `latest`
+advances between calls. On BNB the pinned header and explicit timestamp are also
+available if the RPC omits result headers.
+
+Persist the method as `simulationMethod`, the base hash as `blockHash`, and the
+EVM block number as `simulationBlockNumber`, alongside the existing base
+`blockNumber`, `timestamp`, sender, target, calldata, and state overrides. The
+legacy name `simulationFailureParams` still covers accepted candidates. These
+are optional additions to existing JSONB diagnostics, with no database migration.
+
+The admin Tenderly request uses end-of-base-block state (`transaction_index: -1`)
+and restores the saved EVM number and timestamp. Historical records, headerless
+non-BNB RPC results, and `latest`-based trace/estimation fallbacks remain approximate:
+they lack the full original block context. In particular their timestamp is an
+observed wall-clock reference, not a claim about an EVM header. Recording a hash
+also allows a later investigator to detect reorgs; it does not make a reorged
+state available to Tenderly. Other unrecorded header/transaction defaults and
+simulator differences can still prevent exact replay.
 
 ### simulationBuyAmount: the effective clearing price
 

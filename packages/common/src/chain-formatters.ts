@@ -51,7 +51,14 @@ export function tenderlyTxUrl(txHash: string, chainId: number): string | null {
 
 export interface SimulationFailureParams {
 	chainId: number;
+	/** Base state block; approximate for legacy and latest-based trace records. */
 	blockNumber: string;
+	/** Base block hash, when the simulation's parent is known. */
+	blockHash?: string;
+	/** EVM block number, distinct from the base state block. */
+	simulationBlockNumber?: string;
+	simulationMethod?: "eth_simulateV1" | "debug_traceCall" | "eth_estimateGas";
+	/** EVM time when returned or explicitly requested; otherwise an approximate wall-clock reference. */
 	timestamp: number;
 	from: string;
 	to: string;

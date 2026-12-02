@@ -2,7 +2,8 @@ import type { SettlementWrapper } from "@byos/common";
 import { flashLoanWrapper, OrderKind, TrampolineAbi, TrampolineFactoryAbi } from "@byos/common";
 import type { Logger } from "pino";
 import type { Address, Hex, PublicClient } from "viem";
-import { decodeErrorResult, decodeEventLog, parseAbi } from "viem";
+import { decodeErrorResult, decodeEventLog, numberToHex, parseAbi } from "viem";
+import { bsc } from "viem/chains";
 import { availableCollateral, penaltyCap, perProposalCL } from "../../domain/collateral.js";
 import { checkEnvelope, checkProposalSlippage } from "../../domain/order.js";
 import { buyAmountForPricing, type Proposal } from "../../domain/proposal.js";
@@ -164,6 +165,11 @@ function parseExecutedDelta(
 		}
 	}
 	return null;
+}
+
+/** RPC headers use hex quantities; absent headers stay explicitly best-effort. */
+function blockQuantity(value: unknown): bigint | undefined {
+	return typeof value === "string" && /^0x[0-9a-f]+$/i.test(value) ? BigInt(value) : undefined;
 }
 
 export class SimulationValidator implements ValidateProposal {
@@ -381,16 +387,34 @@ export class SimulationValidator implements ValidateProposal {
 		// Step 7: Dispatch eth_simulateV1
 		let result: unknown;
 		let blockNumber: bigint;
+		let baseBlockHash: Hex | undefined;
+		let requestedTimestamp: bigint | undefined;
+		const isBnb = this.publicClient.chain?.id === bsc.id;
 		const stateOverrides = toSimulateV1StateOverrides(sim.stateOverride);
 		const simulationStarted = performance.now();
 		try {
-			// Both methods use latest. The observed head is an approximate replay reference.
-			blockNumber = await this.publicClient.getBlockNumber({ cacheTime: 0 });
+			if (isBnb) {
+				// BNB's RPC inherits the +12s eth_simulateV1 default. Choose a
+				// near-current EVM time and pin its base state to the same header.
+				const baseBlock = await this.publicClient.getBlock({ blockTag: "latest" });
+				blockNumber = baseBlock.number;
+				baseBlockHash = baseBlock.hash;
+				requestedTimestamp = baseBlock.timestamp + 1n;
+			} else {
+				// Preserve latest compatibility (notably Avalanche); use the
+				// returned simulation header below to recover the actual parent.
+				blockNumber = await this.publicClient.getBlockNumber({ cacheTime: 0 });
+			}
 		} catch (err) {
-			logValidationUnavailable(this.logger, proposal, "eth_blockNumber", err);
+			logValidationUnavailable(
+				this.logger,
+				proposal,
+				isBnb ? "eth_getBlockByNumber" : "eth_blockNumber",
+				err,
+			);
 			return null;
 		}
-		let rpcMethod = "eth_simulateV1";
+		let rpcMethod: NonNullable<SimulationFailureParams["simulationMethod"]> = "eth_simulateV1";
 		try {
 			const transaction = { from: sim.submitter, to: sim.to, data: sim.calldata };
 			try {
@@ -402,11 +426,14 @@ export class SimulationValidator implements ValidateProposal {
 								blockStateCalls: [
 									{
 										calls: [transaction],
+										...(requestedTimestamp !== undefined
+											? { blockOverrides: { time: numberToHex(requestedTimestamp) } }
+											: {}),
 										...(sim.stateOverride.length > 0 ? { stateOverrides } : {}),
 									},
 								],
 							},
-							"latest",
+							isBnb ? numberToHex(blockNumber) : "latest",
 						] as never,
 					},
 					{ retryCount: 0 },
@@ -452,10 +479,7 @@ export class SimulationValidator implements ValidateProposal {
 				result = [{ calls: [normalizeCallTrace(trace)] }];
 			}
 		} catch (err) {
-			if (
-				(rpcMethod === "eth_estimateGas" || rpcMethod === "debug_traceCall") &&
-				isRevertError(err)
-			) {
+			if (["eth_estimateGas", "debug_traceCall"].includes(rpcMethod) && isRevertError(err)) {
 				// Estimation may reject before tracing a reverting settlement.
 				result = [
 					{
@@ -489,7 +513,14 @@ export class SimulationValidator implements ValidateProposal {
 		);
 
 		const firstBlock = Array.isArray(result)
-			? (result as { calls?: SimulateV1CallResult[] }[])[0]
+			? (
+					result as {
+						calls?: SimulateV1CallResult[];
+						number?: Hex;
+						timestamp?: Hex;
+						parentHash?: Hex;
+					}[]
+				)[0]
 			: undefined;
 		if (!firstBlock || !Array.isArray(firstBlock.calls) || !firstBlock.calls[0]) {
 			logValidationUnavailable(
@@ -502,12 +533,35 @@ export class SimulationValidator implements ValidateProposal {
 		}
 		const call = firstBlock.calls[0];
 
+		// eth_simulateV1 returns a synthetic child block. Its parent is the state
+		// actually used even when latest advanced after our preliminary head read.
+		const simulatedNumber =
+			rpcMethod === "eth_simulateV1"
+				? (blockQuantity(firstBlock.number) ?? (isBnb ? blockNumber + 1n : undefined))
+				: undefined;
+		const simulatedTimestamp =
+			rpcMethod === "eth_simulateV1"
+				? (blockQuantity(firstBlock.timestamp) ?? requestedTimestamp)
+				: undefined;
+		const parentHash =
+			rpcMethod === "eth_simulateV1" ? (firstBlock.parentHash ?? baseBlockHash) : undefined;
 		const chainId = this.publicClient.chain?.id;
 		const simulationFailureParams: SimulationFailureParams | undefined = chainId
 			? {
 					chainId,
-					blockNumber: blockNumber.toString(),
-					timestamp: Math.floor(Date.now() / 1000),
+					blockNumber: (simulatedNumber !== undefined
+						? simulatedNumber - 1n
+						: blockNumber
+					).toString(),
+					...(parentHash ? { blockHash: parentHash } : {}),
+					...(simulatedNumber !== undefined
+						? { simulationBlockNumber: simulatedNumber.toString() }
+						: {}),
+					simulationMethod: rpcMethod,
+					timestamp:
+						simulatedTimestamp !== undefined
+							? Number(simulatedTimestamp)
+							: Math.floor(Date.now() / 1000),
 					from: sim.submitter,
 					to: sim.to,
 					calldata: sim.calldata,
@@ -534,7 +588,7 @@ export class SimulationValidator implements ValidateProposal {
 				const tenderlyUrl = simulationFailureParams
 					? buildTenderlyUrl({
 							chainId: simulationFailureParams.chainId,
-							blockNumber,
+							blockNumber: BigInt(simulationFailureParams.blockNumber),
 							from: sim.submitter,
 							to: sim.to,
 							calldata: sim.calldata,

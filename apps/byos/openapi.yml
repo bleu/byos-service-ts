@@ -818,8 +818,14 @@ components:
             Simulation replay parameters captured on failure or retained when
             a proposal is selected and sent to the driver (`submitted`).
             Preserved through settlement outcomes, including reverts. Includes
-            chainId, blockNumber (the simulation base block), timestamp, from,
-            to, calldata, and stateOverrides when available. The legacy field
+            chainId, blockNumber (the simulation base-state block), timestamp,
+            from, to, calldata, and stateOverrides when available. New records
+            also include simulationMethod and, when known, blockHash (base block)
+            and simulationBlockNumber (the EVM block number). For eth_simulateV1
+            records with a returned header or explicit BNB time override, timestamp
+            is the actual simulated EVM time. Legacy records, headerless non-BNB
+            responses, and latest-based trace/estimation fallbacks retain an
+            approximate wall-clock reference. The legacy field
             name also applies to successful simulations. Bulk diagnostics are
             redacted after LOG_REDACTION_AFTER_SECS (default seven days).
           type: object

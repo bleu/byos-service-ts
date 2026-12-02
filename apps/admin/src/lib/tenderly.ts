@@ -31,10 +31,23 @@ export function simulationRequest(params: SimulationParams) {
 	if (!/^\d+$/.test(params.blockNumber) || !Number.isSafeInteger(blockNumber)) {
 		throw new Error("Invalid saved simulation block number.");
 	}
+	if (!Number.isSafeInteger(params.timestamp) || params.timestamp < 0) {
+		throw new Error("Invalid saved simulation timestamp.");
+	}
+	if (params.simulationBlockNumber !== undefined && !/^\d+$/.test(params.simulationBlockNumber)) {
+		throw new Error("Invalid saved simulated block number.");
+	}
 	return {
 		network_id: String(params.chainId),
 		block_number: blockNumber,
-		block_header: { timestamp: `0x${params.timestamp.toString(16)}` },
+		// eth_simulateV1 builds on the base block's completed state.
+		transaction_index: -1,
+		block_header: {
+			timestamp: `0x${params.timestamp.toString(16)}`,
+			...(params.simulationBlockNumber !== undefined
+				? { number: `0x${BigInt(params.simulationBlockNumber).toString(16)}` }
+				: {}),
+		},
 		from: params.from,
 		to: params.to,
 		input: params.calldata,

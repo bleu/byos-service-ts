@@ -47,8 +47,20 @@ describe("Tenderly saved simulation", () => {
 		expect(url).not.toContain(credentials.accessKey);
 	});
 
+	it("replays the actual simulated block header on end-of-base-block state", () => {
+		const request = simulationRequest({ ...params, simulationBlockNumber: "12345679" });
+		expect(request).toMatchObject({
+			block_number: 12345678,
+			transaction_index: -1,
+			block_header: { number: "0xbc614f", timestamp: "0x6553f100" },
+		});
+	});
+
 	it("supports historical records without overrides", () => {
-		expect(simulationRequest({ ...params, stateOverrides: undefined }).state_objects).toEqual({});
+		const request = simulationRequest({ ...params, stateOverrides: undefined });
+		expect(request.state_objects).toEqual({});
+		expect(request.block_header).toEqual({ timestamp: "0x6553f100" });
+		expect(request.transaction_index).toBe(-1);
 	});
 
 	it.each([401, 403, 429, 500])(
@@ -80,6 +92,17 @@ describe("Tenderly saved simulation", () => {
 			"block number",
 		);
 	});
+
+	it.each([-1, NaN, Infinity, 1.5])("rejects invalid EVM timestamp %s", (timestamp) => {
+		expect(() => simulationRequest({ ...params, timestamp })).toThrow("timestamp");
+	});
+
+	it.each(["-1", "invalid", "1.5"])(
+		"rejects invalid simulated block number %s",
+		(simulationBlockNumber) => {
+			expect(() => simulationRequest({ ...params, simulationBlockNumber })).toThrow("block number");
+		},
+	);
 
 	it("validates browser credentials before using them", () => {
 		expect(isTenderlyCredentials(credentials)).toBe(true);
