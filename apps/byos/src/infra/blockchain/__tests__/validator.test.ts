@@ -20,6 +20,7 @@ import {
 	type Hex,
 	HttpRequestError,
 	keccak256,
+	numberToHex,
 	type PublicClient,
 } from "viem";
 import { afterEach, describe, expect, it } from "vitest";
@@ -206,6 +207,8 @@ interface FakeNode {
 function fakeNode(opts?: {
 	chainId?: number;
 	simulateV1?: () => Promise<SimulateV1CallResult>;
+	baseBlock?: () => Promise<{ number: bigint; timestamp: bigint; hash: Hex }>;
+	simulationHeader?: { number: Hex; timestamp: Hex; parentHash: Hex };
 	traceCall?: () => Promise<unknown>;
 	estimateGas?: () => Promise<unknown>;
 	addressOf?: () => Promise<string>;
@@ -232,6 +235,14 @@ function fakeNode(opts?: {
 		multicall: async ({ contracts }: { contracts: unknown[] }) =>
 			contracts.map(() => ({ status: "success", result: 10n ** 30n })),
 		getBlockNumber: async () => 1_000n,
+		getBlock: async () =>
+			opts?.baseBlock
+				? opts.baseBlock()
+				: {
+						number: 1_000n,
+						timestamp: 1_700_000_000n,
+						hash: `0x${"12".repeat(32)}`,
+					},
 		request: async (args: unknown) => {
 			const typed = args as { method: string; params: unknown[] };
 			if (typed.method === "eth_simulateV1") {
@@ -240,7 +251,7 @@ function fakeNode(opts?: {
 				const result = opts?.simulateV1
 					? await opts.simulateV1()
 					: simulateSuccess(defaultDelta, submittedProposal().orderUidHash as Hex);
-				return [{ calls: [result] }];
+				return [{ ...opts?.simulationHeader, calls: [result] }];
 			}
 			if (typed.method === "eth_estimateGas") {
 				estimateCalls.push(args);
@@ -608,6 +619,113 @@ describe("SimulationValidator", () => {
 		const verdict = await validatorAt(fakeNode()).validate(submittedProposal());
 		expect(verdict).toEqual({ kind: "reject", reason: "UnsupportedOrder" });
 	});
+
+	it("avoids BNB's implicit +12s price-provider failure and saves the requested EVM time", async () => {
+		// Captured December 1 proposal 227697: identical historical calldata failed
+		// at base+12s and succeeded at base+1s. Model that time-sensitive boundary.
+		const base = {
+			number: 136_706_484n,
+			timestamp: 1_796_083_216n,
+			hash: "0x8adc3bc62799c26c0b1c97d0b42804390fbfdb87fb4b6c2f0a2244796213152d" as Hex,
+		};
+		const priceProviderError = encodeErrorResult({
+			abi: [{ type: "error", name: "PriceProviderFailed", inputs: [{ type: "bytes" }] }],
+			errorName: "PriceProviderFailed",
+			args: ["0x9a0423af"],
+		});
+		const node = fakeNode({
+			chainId: 56,
+			baseBlock: async () => base,
+			simulateV1: async () => {
+				const request = node.simulateCalls[0] as {
+					params: [{ blockStateCalls: [{ blockOverrides?: { time: Hex } }] }];
+				};
+				const time = request.params[0].blockStateCalls[0].blockOverrides?.time;
+				const evmTime = time ? BigInt(time) : base.timestamp + 12n;
+				return evmTime > base.timestamp + 1n
+					? simulateRevert(priceProviderError)
+					: simulateSuccess(submittedProposal().quoteBuyAmount, submittedProposal().orderUidHash);
+			},
+		});
+		setupAuctionState(sampleRecord(sampleOrder({ buyAmount: 980_000n })));
+		const verdict = await validatorAt(node).validate(submittedProposal());
+		expect(verdict).toMatchObject({
+			kind: "accept",
+			simulation: {
+				simulationParams: {
+					blockNumber: base.number.toString(),
+					timestamp: Number(base.timestamp + 1n),
+				},
+			},
+		});
+		expect(verdict?.kind === "accept" ? verdict.simulation?.simulationParams : undefined).toEqual({
+			chainId: 56,
+			blockNumber: base.number.toString(),
+			timestamp: Number(base.timestamp + 1n),
+			from: expect.any(String),
+			to: SETTLEMENT,
+			calldata: expect.any(String),
+			stateOverrides: expect.any(Object),
+		});
+		expect(node.simulateCalls[0]).toMatchObject({
+			params: [
+				{ blockStateCalls: [{ blockOverrides: { time: numberToHex(base.timestamp + 1n) } }] },
+				numberToHex(base.number),
+			],
+		});
+	});
+
+	it("retains the same pinned BNB block and EVM timestamp for a failed simulation", async () => {
+		const node = fakeNode({ chainId: 56, simulateV1: async () => simulateRevert("0xdeadbeef") });
+		setupAuctionState(sampleRecord(sampleOrder()));
+		expect(await validatorAt(node).validate(submittedProposal())).toMatchObject({
+			kind: "simFailed",
+			simulationFailureParams: {
+				blockNumber: "1000",
+				timestamp: 1_700_000_001,
+			},
+		});
+	});
+
+	it("defers when the BNB base header cannot be read", async () => {
+		const node = fakeNode({
+			chainId: 56,
+			baseBlock: async () => {
+				throw new Error("unavailable");
+			},
+		});
+		setupAuctionState(sampleRecord(sampleOrder()));
+		expect(await validatorAt(node).validate(submittedProposal())).toBeNull();
+		expect(node.simulateCalls).toEqual([]);
+	});
+
+	it.each([false, true])(
+		"saves the returned block context when latest advances, failure=%s",
+		async (failed) => {
+			const node = fakeNode({
+				chainId: 1,
+				simulationHeader: {
+					number: numberToHex(1_003n),
+					timestamp: numberToHex(1_700_000_036n),
+					parentHash: `0x${"34".repeat(32)}`,
+				},
+				...(failed ? { simulateV1: async () => simulateRevert() } : {}),
+			});
+			setupAuctionState(sampleRecord(sampleOrder({ buyAmount: 980_000n })));
+			const verdict = await validatorAt(node).validate(submittedProposal());
+			const params =
+				verdict?.kind === "accept"
+					? verdict.simulation?.simulationParams
+					: verdict?.kind === "simFailed"
+						? verdict.simulationFailureParams
+						: undefined;
+			expect(params).toMatchObject({
+				blockNumber: "1002",
+				timestamp: 1_700_000_036,
+			});
+			expect((node.simulateCalls[0] as { params: unknown[] }).params[1]).toBe("latest");
+		},
+	);
 
 	it.each([false, true])("uses latest and retains replay metadata, failure=%s", async (failed) => {
 		const node = fakeNode({
@@ -1329,7 +1447,10 @@ describe("callTracer simulation fallback", () => {
 			simulation: {
 				gasUsed: 100_000n,
 				simulationBuyAmount: delta,
-				simulationParams: { chainId: 43114, blockNumber: "1000" },
+				simulationParams: {
+					chainId: 43114,
+					blockNumber: "1000",
+				},
 			},
 		});
 		const primary = node.simulateCalls[0] as {

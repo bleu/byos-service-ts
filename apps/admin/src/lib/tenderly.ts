@@ -1,4 +1,5 @@
 import type { SimulationFailureParams as BaseSimulationParams } from "@byos/common";
+import { avalanche } from "viem/chains";
 
 export interface TenderlyCredentials {
 	account: string;
@@ -31,10 +32,21 @@ export function simulationRequest(params: SimulationParams) {
 	if (!/^\d+$/.test(params.blockNumber) || !Number.isSafeInteger(blockNumber)) {
 		throw new Error("Invalid saved simulation block number.");
 	}
+	if (!Number.isSafeInteger(params.timestamp) || params.timestamp < 0) {
+		throw new Error("Invalid saved simulation timestamp.");
+	}
+	// Avalanche replays a trace in the loaded block; eth_simulateV1 builds a child.
+	const evmBlockNumber =
+		BigInt(params.blockNumber) + BigInt(params.chainId === avalanche.id ? 0 : 1);
 	return {
 		network_id: String(params.chainId),
 		block_number: blockNumber,
-		block_header: { timestamp: `0x${params.timestamp.toString(16)}` },
+		// eth_simulateV1 builds on the base block's completed state.
+		transaction_index: -1,
+		block_header: {
+			timestamp: `0x${params.timestamp.toString(16)}`,
+			number: `0x${evmBlockNumber.toString(16)}`,
+		},
 		from: params.from,
 		to: params.to,
 		input: params.calldata,

@@ -1,6 +1,6 @@
 # Simulation
 
-Status: accepted; revised 2026-11-23 (callTracer availability fallback)
+Status: accepted; revised 2026-12-02 (BNB simulation time and replay context)
 
 Sell-order quote-cap rationale superseded by [ADR-0024](0024-simulation-based-sell-pricing.md). Other decisions remain in effect.
 
@@ -58,17 +58,33 @@ A failed outer settlement or flash loan wrapper remains a simulation failure.
 
 This adds two RPC requests only when the preferred method is unavailable. A trace
 without a usable `Executed` event still cannot become a candidate. Gas estimation
-alone is never enough to accept a proposal. Exact replay remains best-effort since
-each request uses `latest`.
+alone is never enough to accept a proposal.
 
-### Why simulate at latest
+### Simulation time and replay
 
-Avalanche staging's RPC rejected an explicit block number with `unsupported block
-number`, preventing proposals from reaching simulation. Use `latest` so the RPC
-chooses its current head rather than requiring support for numbered simulation
-state. Retain the head observed immediately before dispatch as a best-effort replay
-reference for diagnostics. Replay is approximate: the head may advance, or requests
-may reach different provider nodes, between the head read and simulation.
+On BNB, read the latest block header. Use that block as the simulation base.
+Set `blockOverrides.time` to the base timestamp plus one second. The RPC default
+adds twelve seconds, which can cause price-provider errors.
+
+Other chains keep their existing time settings. Keep `latest` because the
+Avalanche RPC rejects explicit block numbers.
+
+Save `blockNumber` as the block whose end state must be loaded for replay.
+For `eth_simulateV1`, use the returned block number minus one.
+Save the returned EVM timestamp. On BNB, use the requested timestamp if the
+response has no timestamp.
+
+Tenderly loads the stored block with `transaction_index: -1` and uses the saved
+timestamp. Use `chainId` to select the EVM block number:
+
+| Chain | State block to load | EVM block number |
+| --- | --- | --- |
+| Avalanche | `blockNumber` | `blockNumber` |
+| Other chains | `blockNumber` | `blockNumber + 1` |
+
+Trace requests use `latest`, so their saved block and timestamp can be approximate.
+Old records can also contain approximate values. A successful simulation does
+not guarantee a successful settlement.
 
 ### simulationBuyAmount: the effective clearing price
 
