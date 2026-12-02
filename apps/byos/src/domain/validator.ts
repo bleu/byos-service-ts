@@ -1,7 +1,4 @@
-import type {
-	SimulationFailureParams as BaseSimulationFailureParams,
-	RejectionReason,
-} from "@byos/common";
+import type { RejectionReason } from "@byos/common";
 import type { Address } from "viem";
 import type { Proposal } from "./proposal.js";
 
@@ -22,7 +19,14 @@ export interface SimulationOutcome {
 }
 
 /** Simulation replay context. The legacy name is kept for wire compatibility. */
-export interface SimulationFailureParams extends BaseSimulationFailureParams {
+export interface SimulationFailureParams {
+	chainId: number;
+	/** State block to load for replay; approximate for latest-based trace records. */
+	blockNumber: string;
+	timestamp: number;
+	from: string;
+	to: string;
+	calldata: string;
 	/** Overrides used by eth_simulateV1; absent on older diagnostic records. */
 	stateOverrides?: Record<string, { code?: string; stateDiff?: Record<string, string> }>;
 }

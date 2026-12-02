@@ -819,13 +819,15 @@ components:
             a proposal is selected and sent to the driver (`submitted`).
             Preserved through settlement outcomes, including reverts. Includes
             chainId, blockNumber (the simulation base-state block), timestamp,
-            from, to, calldata, and stateOverrides when available. New records
-            also include simulationMethod and, when known, blockHash (base block)
-            and simulationBlockNumber (the EVM block number). For eth_simulateV1
-            records with a returned header or explicit BNB time override, timestamp
-            is the actual simulated EVM time. Legacy records, headerless non-BNB
-            responses, and latest-based trace/estimation fallbacks retain an
-            approximate wall-clock reference. The legacy field
+            from, to, calldata, and stateOverrides when available. blockNumber
+            is the state block to load (end of that block), not the synthetic
+            child block used by eth_simulateV1. Replay derives the EVM block
+            number from chainId: the same block for Avalanche traces, or the
+            loaded block plus one for eth_simulateV1 on other chains.
+            With a returned simulation header or explicit BNB time override,
+            timestamp is the actual simulated EVM time. Legacy records,
+            headerless non-BNB responses, and latest-based trace/estimation
+            fallbacks retain an approximate wall-clock reference. The legacy field
             name also applies to successful simulations. Bulk diagnostics are
             redacted after LOG_REDACTION_AFTER_SECS (default seven days).
           type: object

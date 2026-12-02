@@ -48,7 +48,7 @@ describe("Tenderly saved simulation", () => {
 	});
 
 	it("replays the actual simulated block header on end-of-base-block state", () => {
-		const request = simulationRequest({ ...params, simulationBlockNumber: "12345679" });
+		const request = simulationRequest(params);
 		expect(request).toMatchObject({
 			block_number: 12345678,
 			transaction_index: -1,
@@ -59,7 +59,7 @@ describe("Tenderly saved simulation", () => {
 	it("supports historical records without overrides", () => {
 		const request = simulationRequest({ ...params, stateOverrides: undefined });
 		expect(request.state_objects).toEqual({});
-		expect(request.block_header).toEqual({ timestamp: "0x6553f100" });
+		expect(request.block_header).toEqual({ number: "0xbc614f", timestamp: "0x6553f100" });
 		expect(request.transaction_index).toBe(-1);
 	});
 
@@ -97,10 +97,16 @@ describe("Tenderly saved simulation", () => {
 		expect(() => simulationRequest({ ...params, timestamp })).toThrow("timestamp");
 	});
 
-	it.each(["-1", "invalid", "1.5"])(
-		"rejects invalid simulated block number %s",
-		(simulationBlockNumber) => {
-			expect(() => simulationRequest({ ...params, simulationBlockNumber })).toThrow("block number");
+	it.each([56, 1, 100, 43114])(
+		"loads end of block 100 and derives the EVM number for chain %s",
+		(chainId) => {
+			const request = simulationRequest({ ...params, chainId, blockNumber: "100" });
+			expect(request.block_number).toBe(100);
+			expect(request.transaction_index).toBe(-1);
+			expect(request.block_header).toEqual({
+				timestamp: "0x6553f100",
+				number: chainId === 43114 ? "0x64" : "0x65",
+			});
 		},
 	);
 

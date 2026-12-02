@@ -654,12 +654,18 @@ describe("SimulationValidator", () => {
 			simulation: {
 				simulationParams: {
 					blockNumber: base.number.toString(),
-					blockHash: base.hash,
 					timestamp: Number(base.timestamp + 1n),
-					simulationBlockNumber: (base.number + 1n).toString(),
-					simulationMethod: "eth_simulateV1",
 				},
 			},
+		});
+		expect(verdict?.kind === "accept" ? verdict.simulation?.simulationParams : undefined).toEqual({
+			chainId: 56,
+			blockNumber: base.number.toString(),
+			timestamp: Number(base.timestamp + 1n),
+			from: expect.any(String),
+			to: SETTLEMENT,
+			calldata: expect.any(String),
+			stateOverrides: expect.any(Object),
 		});
 		expect(node.simulateCalls[0]).toMatchObject({
 			params: [
@@ -676,10 +682,7 @@ describe("SimulationValidator", () => {
 			kind: "simFailed",
 			simulationFailureParams: {
 				blockNumber: "1000",
-				blockHash: `0x${"12".repeat(32)}`,
-				simulationBlockNumber: "1001",
 				timestamp: 1_700_000_001,
-				simulationMethod: "eth_simulateV1",
 			},
 		});
 	});
@@ -718,10 +721,7 @@ describe("SimulationValidator", () => {
 						: undefined;
 			expect(params).toMatchObject({
 				blockNumber: "1002",
-				blockHash: `0x${"34".repeat(32)}`,
-				simulationBlockNumber: "1003",
 				timestamp: 1_700_000_036,
-				simulationMethod: "eth_simulateV1",
 			});
 			expect((node.simulateCalls[0] as { params: unknown[] }).params[1]).toBe("latest");
 		},
@@ -756,7 +756,6 @@ describe("SimulationValidator", () => {
 		expect(params).toEqual({
 			chainId: 1,
 			blockNumber: "1000",
-			simulationMethod: "eth_simulateV1",
 			timestamp: expect.any(Number),
 			from: block.calls[0].from,
 			to: block.calls[0].to,
@@ -1451,7 +1450,6 @@ describe("callTracer simulation fallback", () => {
 				simulationParams: {
 					chainId: 43114,
 					blockNumber: "1000",
-					simulationMethod: "debug_traceCall",
 				},
 			},
 		});

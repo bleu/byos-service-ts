@@ -387,7 +387,6 @@ export class SimulationValidator implements ValidateProposal {
 		// Step 7: Dispatch eth_simulateV1
 		let result: unknown;
 		let blockNumber: bigint;
-		let baseBlockHash: Hex | undefined;
 		let requestedTimestamp: bigint | undefined;
 		const isBnb = this.publicClient.chain?.id === bsc.id;
 		const stateOverrides = toSimulateV1StateOverrides(sim.stateOverride);
@@ -398,7 +397,6 @@ export class SimulationValidator implements ValidateProposal {
 				// near-current EVM time and pin its base state to the same header.
 				const baseBlock = await this.publicClient.getBlock({ blockTag: "latest" });
 				blockNumber = baseBlock.number;
-				baseBlockHash = baseBlock.hash;
 				requestedTimestamp = baseBlock.timestamp + 1n;
 			} else {
 				// Preserve latest compatibility (notably Avalanche); use the
@@ -414,7 +412,7 @@ export class SimulationValidator implements ValidateProposal {
 			);
 			return null;
 		}
-		let rpcMethod: NonNullable<SimulationFailureParams["simulationMethod"]> = "eth_simulateV1";
+		let rpcMethod = "eth_simulateV1";
 		try {
 			const transaction = { from: sim.submitter, to: sim.to, data: sim.calldata };
 			try {
@@ -479,7 +477,10 @@ export class SimulationValidator implements ValidateProposal {
 				result = [{ calls: [normalizeCallTrace(trace)] }];
 			}
 		} catch (err) {
-			if (["eth_estimateGas", "debug_traceCall"].includes(rpcMethod) && isRevertError(err)) {
+			if (
+				(rpcMethod === "eth_estimateGas" || rpcMethod === "debug_traceCall") &&
+				isRevertError(err)
+			) {
 				// Estimation may reject before tracing a reverting settlement.
 				result = [
 					{
@@ -518,7 +519,6 @@ export class SimulationValidator implements ValidateProposal {
 						calls?: SimulateV1CallResult[];
 						number?: Hex;
 						timestamp?: Hex;
-						parentHash?: Hex;
 					}[]
 				)[0]
 			: undefined;
@@ -543,8 +543,6 @@ export class SimulationValidator implements ValidateProposal {
 			rpcMethod === "eth_simulateV1"
 				? (blockQuantity(firstBlock.timestamp) ?? requestedTimestamp)
 				: undefined;
-		const parentHash =
-			rpcMethod === "eth_simulateV1" ? (firstBlock.parentHash ?? baseBlockHash) : undefined;
 		const chainId = this.publicClient.chain?.id;
 		const simulationFailureParams: SimulationFailureParams | undefined = chainId
 			? {
@@ -553,11 +551,6 @@ export class SimulationValidator implements ValidateProposal {
 						? simulatedNumber - 1n
 						: blockNumber
 					).toString(),
-					...(parentHash ? { blockHash: parentHash } : {}),
-					...(simulatedNumber !== undefined
-						? { simulationBlockNumber: simulatedNumber.toString() }
-						: {}),
-					simulationMethod: rpcMethod,
 					timestamp:
 						simulatedTimestamp !== undefined
 							? Number(simulatedTimestamp)

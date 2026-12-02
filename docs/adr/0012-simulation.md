@@ -59,7 +59,8 @@ A failed outer settlement or flash loan wrapper remains a simulation failure.
 This adds two RPC requests only when the preferred method is unavailable. A trace
 without a usable `Executed` event still cannot become a candidate. Gas estimation
 alone is never enough to accept a proposal. Trace-fallback replay remains best-effort since
-estimation and tracing each use `latest`; saved records identify the RPC method.
+estimation and tracing each use `latest`. Replay assumes Avalanche uses the trace
+path and other chains use `eth_simulateV1`, deriving this from `chainId`.
 
 ### Base state, simulated time, and replay context
 
@@ -79,26 +80,29 @@ https://geth.ethereum.org/docs/interacting-with-geth/rpc/ns-eth#eth_simulatev1.
 
 Avalanche staging's RPC rejected explicit block numbers with `unsupported block
 number`. Preserve `latest` for non-BNB chains. When `eth_simulateV1` returns its
-synthetic block header, persist its actual timestamp, number, and parent hash;
+synthetic block header, persist its actual timestamp and base-state number;
 the base-state number is the simulated number minus one. This avoids recording
 the preliminary observed head as if it were the actual parent when `latest`
 advances between calls. On BNB the pinned header and explicit timestamp are also
 available if the RPC omits result headers.
 
-Persist the method as `simulationMethod`, the base hash as `blockHash`, and the
-EVM block number as `simulationBlockNumber`, alongside the existing base
-`blockNumber`, `timestamp`, sender, target, calldata, and state overrides. The
-legacy name `simulationFailureParams` still covers accepted candidates. These
-are optional additions to existing JSONB diagnostics, with no database migration.
+Keep the existing diagnostic fields: `chainId`, `blockNumber`, `timestamp`,
+sender, target, calldata, and state overrides. `blockNumber` always identifies
+the state block to load for replay, not the synthetic EVM child block. For
+example, a BNB simulation built on end-of-block 100 stores `blockNumber: "100"`.
+The legacy name `simulationFailureParams` still covers accepted candidates.
+No new replay fields or database migration are needed.
 
-The admin Tenderly request uses end-of-base-block state (`transaction_index: -1`)
-and restores the saved EVM number and timestamp. Historical records, headerless
-non-BNB RPC results, and `latest`-based trace/estimation fallbacks remain approximate:
-they lack the full original block context. In particular their timestamp is an
-observed wall-clock reference, not a claim about an EVM header. Recording a hash
-also allows a later investigator to detect reorgs; it does not make a reorged
-state available to Tenderly. Other unrecorded header/transaction defaults and
-simulator differences can still prevent exact replay.
+The admin Tenderly request loads end-of-base-block state (`transaction_index: -1`)
+and restores the saved timestamp. Derive the EVM block number from `chainId`:
+for Avalanche use the loaded block number (the trace context); for other chains
+use loaded block number +1 (the `eth_simulateV1` child context).
+
+Historical records, headerless non-BNB RPC results, and `latest`-based
+trace/estimation fallbacks remain approximate: they lack the full original block
+context. In particular their timestamp is an observed wall-clock reference, not
+a claim about an EVM header. Reorgs, other unrecorded header/transaction defaults,
+and simulator differences can still prevent exact replay.
 
 ### simulationBuyAmount: the effective clearing price
 
