@@ -58,51 +58,33 @@ A failed outer settlement or flash loan wrapper remains a simulation failure.
 
 This adds two RPC requests only when the preferred method is unavailable. A trace
 without a usable `Executed` event still cannot become a candidate. Gas estimation
-alone is never enough to accept a proposal. Trace-fallback replay remains best-effort since
-estimation and tracing each use `latest`. Replay assumes Avalanche uses the trace
-path and other chains use `eth_simulateV1`, deriving this from `chainId`.
+alone is never enough to accept a proposal.
 
-### Base state, simulated time, and replay context
+### Simulation time and replay
 
-On BNB, fetch the latest block header and pin `eth_simulateV1` to that block
-number, with `blockOverrides.time = base.timestamp + 1`. This deliberately tests
-near-current route viability rather than inheriting the RPC's implicit +12-second
-time advance. Other chains retain their existing default time policy.
+On BNB, read the latest block header. Use that block as the simulation base.
+Set `blockOverrides.time` to the base timestamp plus one second. The RPC default
+adds twelve seconds, which can cause price-provider errors.
 
-The distinction matters for time-sensitive price providers. Historical replay of
-the first 50 December 1 `simFailed` records reproduced twelve
-`PriceProviderFailed(bytes)` diagnostics with the RPC's default +12 seconds.
-Changing only time to base+1 removed that error in all twelve; nine simulations
-then succeeded, while three hit independent route failures. This does not prove
-those nine routes would remain valid until mining, and the simulation is not a
-promise of a twelve-second execution horizon. Geth documents the default at
-https://geth.ethereum.org/docs/interacting-with-geth/rpc/ns-eth#eth_simulatev1.
+Other chains keep their existing time settings. Keep `latest` because the
+Avalanche RPC rejects explicit block numbers.
 
-Avalanche staging's RPC rejected explicit block numbers with `unsupported block
-number`. Preserve `latest` for non-BNB chains. When `eth_simulateV1` returns its
-synthetic block header, persist its actual timestamp and base-state number;
-the base-state number is the simulated number minus one. This avoids recording
-the preliminary observed head as if it were the actual parent when `latest`
-advances between calls. On BNB the pinned header and explicit timestamp are also
-available if the RPC omits result headers.
+Save `blockNumber` as the block whose end state must be loaded for replay.
+For `eth_simulateV1`, use the returned block number minus one.
+Save the returned EVM timestamp. On BNB, use the requested timestamp if the
+response has no timestamp.
 
-Keep the existing diagnostic fields: `chainId`, `blockNumber`, `timestamp`,
-sender, target, calldata, and state overrides. `blockNumber` always identifies
-the state block to load for replay, not the synthetic EVM child block. For
-example, a BNB simulation built on end-of-block 100 stores `blockNumber: "100"`.
-The legacy name `simulationFailureParams` still covers accepted candidates.
-No new replay fields or database migration are needed.
+Tenderly loads the stored block with `transaction_index: -1` and uses the saved
+timestamp. Use `chainId` to select the EVM block number:
 
-The admin Tenderly request loads end-of-base-block state (`transaction_index: -1`)
-and restores the saved timestamp. Derive the EVM block number from `chainId`:
-for Avalanche use the loaded block number (the trace context); for other chains
-use loaded block number +1 (the `eth_simulateV1` child context).
+| Chain | State block to load | EVM block number |
+| --- | --- | --- |
+| Avalanche | `blockNumber` | `blockNumber` |
+| Other chains | `blockNumber` | `blockNumber + 1` |
 
-Historical records, headerless non-BNB RPC results, and `latest`-based
-trace/estimation fallbacks remain approximate: they lack the full original block
-context. In particular their timestamp is an observed wall-clock reference, not
-a claim about an EVM header. Reorgs, other unrecorded header/transaction defaults,
-and simulator differences can still prevent exact replay.
+Trace requests use `latest`, so their saved block and timestamp can be approximate.
+Old records can also contain approximate values. A successful simulation does
+not guarantee a successful settlement.
 
 ### simulationBuyAmount: the effective clearing price
 

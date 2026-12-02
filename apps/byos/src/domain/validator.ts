@@ -21,7 +21,7 @@ export interface SimulationOutcome {
 /** Simulation replay context. The legacy name is kept for wire compatibility. */
 export interface SimulationFailureParams {
 	chainId: number;
-	/** State block to load for replay; approximate for latest-based trace records. */
+	/** Block whose end state is loaded for replay. Trace records can be approximate. */
 	blockNumber: string;
 	timestamp: number;
 	from: string;

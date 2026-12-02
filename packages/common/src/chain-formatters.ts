@@ -51,9 +51,9 @@ export function tenderlyTxUrl(txHash: string, chainId: number): string | null {
 
 export interface SimulationFailureParams {
 	chainId: number;
-	/** Base state block; approximate for legacy and latest-based trace records. */
+	/** Block whose end state is loaded for replay. */
 	blockNumber: string;
-	/** EVM time when returned or explicitly requested; otherwise an approximate wall-clock reference. */
+	/** EVM timestamp, or wall-clock time if the EVM timestamp is unavailable. */
 	timestamp: number;
 	from: string;
 	to: string;
