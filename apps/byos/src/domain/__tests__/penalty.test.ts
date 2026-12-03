@@ -6,14 +6,18 @@ describe("penalty", () => {
 		expect(revertDebit(50_000n, 10_000_000_000_000_000n)).toBe(10_000_000_000_050_000n);
 	});
 
-	it("non-settlement debit is 0.1 × c_l", () => {
-		expect(nonSettlementDebit(10_000_000_000_000_000n)).toBe(1_000_000_000_000_000n);
-	});
-
-	it("non-settlement debit truncates (floor div)", () => {
-		// 15 / 10 = 1 (not 1.5)
-		expect(nonSettlementDebit(15n)).toBe(1n);
-	});
+	it.each([
+		{ cap: 10_000_000_000_000_000n, gasPrice: 1_000_000_000n, expected: 10_025_000_000_000_000n },
+		{ cap: 0n, gasPrice: 2n, expected: 50_000n },
+		{ cap: 15n, gasPrice: 0n, expected: 15n },
+		{ cap: 0n, gasPrice: 0n, expected: 0n },
+		{ cap: 2n ** 128n, gasPrice: 2n ** 64n, expected: 2n ** 128n + 25_000n * 2n ** 64n },
+	])(
+		"non-settlement debit adds the cancellation gas allowance ($cap, $gasPrice)",
+		({ cap, gasPrice, expected }) => {
+			expect(nonSettlementDebit(cap, gasPrice)).toBe(expected);
+		},
+	);
 
 	it("buffer debit converts gap to ETH via ref price", () => {
 		const gap = 1_000_000n; // 1M buy-token atoms

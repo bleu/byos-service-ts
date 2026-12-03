@@ -29,9 +29,12 @@ export function revertDebit(settlementCost: bigint, cL: bigint): bigint {
 	return settlementCost + cL;
 }
 
-/** Non-settlement debit = 0.1 × c_l. */
-export function nonSettlementDebit(cL: bigint): bigint {
-	return cL / 10n;
+/** Fixed gas allowance for the driver's cancellation self-transfer. */
+export const NON_SETTLEMENT_GAS = 25_000n;
+
+/** Non-settlement debit uses the auction gas price, frozen with the bid. */
+export function nonSettlementDebit(cL: bigint, gasPrice: bigint): bigint {
+	return cL + NON_SETTLEMENT_GAS * gasPrice;
 }
 
 const ETHER = 10n ** 18n;

@@ -66,3 +66,23 @@ No schema migration or historical repair is required. Pending legacy revert rows
 with a null reason and a settlement hash remain eligible for the existing revert
 worker. Historical losses stay unchanged; future repair must use retained driver
 evidence and a separately reviewed financial policy.
+
+## Cancellation gas allowance
+
+Non-settlement attempts use the frozen proposal cap plus a fixed allowance of
+25,000 gas at the bid's auction `effectiveGasPrice`. The allowance approximates
+the driver's cancellation self-transfer; it does not require a cancellation
+receipt. Matching start and abandonment evidence remains mandatory.
+
+Stop all notification writers and penalty workers before applying migration 0017
+and deploying the updated service. The migration adds the attempt gas-price
+snapshot and updates the eligibility constraint. Restart all replicas with the
+same image. Verify a new `confirmed-abandonment-v2` attempt records
+`amount = penalty_cap + 25000 * auction_gas_price` and repeated notifications
+produce one debit operation. Mined settlement reverts retain their receipt-based
+calculation.
+
+Missing or malformed cap or gas-price snapshots require reconciliation; never
+substitute a live gas price. Inspect `policy_version` and `auction_gas_price`
+alongside the stored amount. Existing attempts and signed debit operations retain
+their frozen amounts and transaction bytes through migration and recovery.
