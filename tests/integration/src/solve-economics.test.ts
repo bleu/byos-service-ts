@@ -7,7 +7,13 @@ import { encodeTrampolineInteractions } from "@byos/common";
 import type { Address, Hex } from "viem";
 import { keccak256 } from "viem";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createTestApp, seedCandidate, seedProposal, type TestApp } from "./helpers.js";
+import {
+	createTestApp,
+	seedCandidate,
+	seedProposal,
+	type TestApp,
+	TRAMPOLINE_FACTORY,
+} from "./helpers.js";
 
 let app: TestApp;
 
@@ -382,7 +388,7 @@ describe("/solve economics", () => {
 	// The encoder itself is covered in @byos/common; what was not covered is
 	// the buildSolution call site feeding it. A reference encoding built from
 	// explicitly-correct arguments catches swapped tokens or a wrong target.
-	it("a solution wraps the route in the two trampoline interactions", async () => {
+	it("a solution ensures deployment before funding and executing the Trampoline", async () => {
 		const u = uid("f4");
 		const route = [
 			{
@@ -399,6 +405,7 @@ describe("/solve economics", () => {
 		const signature = `0x${"11".repeat(65)}` as Hex;
 		await seedCandidate(app, {
 			orderUid: u,
+			subSolver: "0x0101010101010101010101010101010101010101",
 			sellToken: SELL_TOKEN,
 			buyToken: BUY_TOKEN,
 			sellAmount: 1_000n,
@@ -413,13 +420,14 @@ describe("/solve economics", () => {
 
 		const { solutions } = await postSolve(auctionJson(u, "sell", "1000", "900", "0"));
 		const interactions = solutions[0]?.interactions;
-		expect(
-			interactions,
-			"transfer then execute, and nothing else (contracts ADR-0003)",
-		).toHaveLength(2);
+		expect(interactions, "ensure deployment, then transfer and execute").toHaveLength(3);
 
-		const [expectedTransfer, expectedExecute] = encodeTrampolineInteractions(
-			TRAMPOLINE,
+		const [expectedDeployment, expectedTransfer, expectedExecute] = encodeTrampolineInteractions(
+			{
+				address: TRAMPOLINE,
+				factory: TRAMPOLINE_FACTORY,
+				subSolver: "0x0101010101010101010101010101010101010101",
+			},
 			{
 				orderUidHash: keccak256(u as Hex),
 				sellToken: SELL_TOKEN,
@@ -434,15 +442,16 @@ describe("/solve economics", () => {
 			signature,
 		);
 
-		// 1. sellToken.transfer(trampoline, sellAmount)
-		expect(interactions?.[0]?.target.toLowerCase()).toBe(expectedTransfer.target.toLowerCase());
-		expect(interactions?.[0]?.callData).toBe(expectedTransfer.callData);
-		expect(interactions?.[0]?.internalize, "internalizing would skip the funding transfer").toBe(
-			false,
-		);
-		// 2. trampoline.execute(proposal, route, sellToken, buyToken, signature)
-		expect(interactions?.[1]?.target.toLowerCase()).toBe(expectedExecute.target.toLowerCase());
-		expect(interactions?.[1]?.callData).toBe(expectedExecute.callData);
+		// All three interactions must execute in order, without internalization.
+		for (const [index, expected] of [
+			expectedDeployment,
+			expectedTransfer,
+			expectedExecute,
+		].entries()) {
+			expect(interactions?.[index]?.target.toLowerCase()).toBe(expected.target.toLowerCase());
+			expect(interactions?.[index]?.callData).toBe(expected.callData);
+			expect(interactions?.[index]?.internalize).toBe(false);
+		}
 	});
 
 	// A proposal only reaches /solve unresolved if the validator accepted it

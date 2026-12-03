@@ -33,6 +33,7 @@ import {
 } from "./types.js";
 
 export interface SolveConfig {
+	trampolineFactory: Address;
 	minCollateral?: bigint;
 	collateralRatioBps?: bigint;
 	db: Db;
@@ -266,6 +267,7 @@ export function createSolveRoute(config: SolveConfig) {
 				bestCandidate,
 				bestCandidate.gasUsed,
 				bestCut,
+				config.trampolineFactory,
 			);
 			if (!solution) continue;
 
@@ -399,9 +401,10 @@ function buildSolution(
 	candidate: Candidate,
 	gasUsed: bigint,
 	cut: { amount: bigint; executedAmount: bigint },
+	trampolineFactory: Address,
 ): Solution | null {
-	const [transfer, execute] = encodeTrampolineInteractions(
-		candidate.trampoline,
+	const trampolineInteractions = encodeTrampolineInteractions(
+		{ address: candidate.trampoline, factory: trampolineFactory, subSolver: candidate.subSolver },
 		{
 			orderUidHash: candidate.orderUidHash,
 			sellToken: candidate.sellToken,
@@ -416,7 +419,7 @@ function buildSolution(
 		candidate.signature,
 	);
 
-	const interactions: SolutionInteraction[] = [transfer, execute].map((i) => ({
+	const interactions: SolutionInteraction[] = trampolineInteractions.map((i) => ({
 		kind: "custom" as const,
 		target: i.target,
 		value: i.value.toString(),

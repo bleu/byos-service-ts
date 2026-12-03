@@ -193,6 +193,7 @@ afterEach(() => _clearLocalAuctionState());
 interface FakeNode {
 	client: PublicClient;
 	counts: { addressOf: number; simulateV1: number };
+	codeCalls: Array<{ address: Address; blockTag: string }>;
 	simulateCalls: Array<unknown>;
 	traceCalls: Array<unknown>;
 	estimateCalls: Array<unknown>;
@@ -206,6 +207,7 @@ interface FakeNode {
  */
 function fakeNode(opts?: {
 	chainId?: number;
+	finalizedCode?: () => Promise<Hex | undefined>;
 	simulateV1?: () => Promise<SimulateV1CallResult>;
 	baseBlock?: () => Promise<{ number: bigint; timestamp: bigint; hash: Hex }>;
 	simulationHeader?: { number: Hex; timestamp: Hex; parentHash: Hex };
@@ -217,6 +219,7 @@ function fakeNode(opts?: {
 	delta?: bigint;
 }): FakeNode {
 	const counts = { addressOf: 0, simulateV1: 0 };
+	const codeCalls: FakeNode["codeCalls"] = [];
 	const simulateCalls: Array<unknown> = [];
 	const traceCalls: Array<unknown> = [];
 	const estimateCalls: Array<unknown> = [];
@@ -234,6 +237,10 @@ function fakeNode(opts?: {
 		},
 		multicall: async ({ contracts }: { contracts: unknown[] }) =>
 			contracts.map(() => ({ status: "success", result: 10n ** 30n })),
+		getCode: async (args: { address: Address; blockTag: string }) => {
+			codeCalls.push(args);
+			return opts?.finalizedCode ? opts.finalizedCode() : "0x6000";
+		},
 		getBlockNumber: async () => 1_000n,
 		getBlock: async () =>
 			opts?.baseBlock
@@ -280,7 +287,7 @@ function fakeNode(opts?: {
 		},
 	} as unknown as PublicClient;
 
-	return { client, counts, simulateCalls, traceCalls, estimateCalls };
+	return { client, counts, codeCalls, simulateCalls, traceCalls, estimateCalls };
 }
 
 // ── Validator factories ──────────────────────────────────────────────────────
@@ -366,8 +373,8 @@ describe("SimulationValidator native-buy settlement", () => {
 		});
 		expect(decoded.args[0][1]!.toLowerCase()).toBe(BUY_ETH_ADDRESS.toLowerCase());
 		expect(decoded.args[2][0]!.signature).toBe(record.order.signature);
-		expect(decoded.args[3][1]).toHaveLength(3);
-		expect(decoded.args[3][1][2]!.target.toLowerCase()).toBe(proposal.buyToken.toLowerCase());
+		expect(decoded.args[3][1]).toHaveLength(4);
+		expect(decoded.args[3][1][3]!.target.toLowerCase()).toBe(proposal.buyToken.toLowerCase());
 		expect(record.order.buyToken.toLowerCase()).toBe(nativeBuyAuctionOrder.buyToken.toLowerCase());
 	});
 });
@@ -484,7 +491,11 @@ describe("SimulationValidator", () => {
 					validUntil: proposal.validUntil,
 					nonce: proposal.nonce,
 				},
-				proposal.trampoline as Address,
+				{
+					address: proposal.trampoline as Address,
+					factory: TRAMPOLINE_FACTORY,
+					subSolver: proposal.subSolver,
+				},
 				proposal.interactions,
 				proposal.signature,
 				record.preInteractions,
@@ -1648,5 +1659,63 @@ describe("callTracer simulation fallback", () => {
 			revertReason: "GPv2: order filled",
 		});
 		expect(node.traceCalls).toEqual([]);
+	});
+});
+
+describe("Trampoline deployment finality", () => {
+	it.each([undefined, "0x"] as const)(
+		"does not simulate or accept an unfinalized deployment (%s)",
+		async (code) => {
+			setupAuctionState(sampleRecord(sampleOrder({ buyAmount: 980_000n })));
+			const node = fakeNode({ finalizedCode: async () => code });
+			expect(await validatorAt(node).validate(activeProposal())).toEqual({
+				kind: "reject",
+				reason: "TrampolineNotFinalized",
+			});
+			expect(node.codeCalls).toEqual([{ address: TRAMPOLINE, blockTag: "finalized" }]);
+			expect(node.counts.simulateV1).toBe(0);
+		},
+	);
+
+	it("rechecks absent code and accepts once the deployment finalizes", async () => {
+		setupAuctionState(sampleRecord(sampleOrder({ buyAmount: 980_000n })));
+		let code: Hex | undefined;
+		const node = fakeNode({ finalizedCode: async () => code });
+		const validator = validatorAt(node);
+		expect(await validator.validate(activeProposal())).toEqual({
+			kind: "reject",
+			reason: "TrampolineNotFinalized",
+		});
+		code = "0x6000";
+		expect((await validator.validate(activeProposal()))?.kind).toBe("accept");
+		expect((await validator.validate(activeProposal()))?.kind).toBe("accept");
+		// Only finalized existence is cached; a missing deployment must be retried.
+		expect(node.codeCalls).toHaveLength(2);
+		expect(node.counts.simulateV1).toBe(2);
+	});
+
+	it("does not fall back to latest when the finality read fails", async () => {
+		setupAuctionState(sampleRecord(sampleOrder({ buyAmount: 980_000n })));
+		const node = fakeNode({
+			finalizedCode: async () => {
+				throw new Error("unsupported block tag");
+			},
+		});
+		const validator = validatorAt(node);
+		expect(await validator.validate(activeProposal())).toBeNull();
+		expect(await validator.validate(activeProposal())).toBeNull();
+		expect(node.codeCalls.map((call) => call.blockTag)).toEqual(["finalized", "finalized"]);
+		expect(node.counts.simulateV1).toBe(0);
+	});
+
+	it("checks finalized code for a newly resolved Trampoline address", async () => {
+		setupAuctionState(sampleRecord(sampleOrder({ buyAmount: 980_000n })));
+		const node = fakeNode({ finalizedCode: async () => undefined });
+		expect(await validatorAt(node).validate({ ...activeProposal(), trampoline: null })).toEqual({
+			kind: "reject",
+			reason: "TrampolineNotFinalized",
+		});
+		expect(node.counts.addressOf).toBe(1);
+		expect(node.codeCalls).toEqual([{ address: TRAMPOLINE, blockTag: "finalized" }]);
 	});
 });

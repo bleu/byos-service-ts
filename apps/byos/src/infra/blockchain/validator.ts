@@ -174,6 +174,7 @@ function blockQuantity(value: unknown): bigint | undefined {
 
 export class SimulationValidator implements ValidateProposal {
 	private trampolineCache = new Map<string, Address>();
+	private finalizedTrampolines = new Set<string>();
 	private authenticator: Address | null = null;
 
 	constructor(
@@ -349,6 +350,25 @@ export class SimulationValidator implements ValidateProposal {
 		const trampoline = trampolineResult.value;
 		const authenticator = authenticatorResult.value;
 
+		// addressOf only computes a CREATE2 address; a recent deposit may still
+		// disappear in a reorg. Cache only positive finalized-code observations.
+		const trampolineKey = trampoline.toLowerCase();
+		if (!this.finalizedTrampolines.has(trampolineKey)) {
+			try {
+				const code = await this.publicClient.getCode({
+					address: trampoline,
+					blockTag: "finalized",
+				});
+				if (!code || code === "0x") {
+					return { kind: "reject", reason: "TrampolineNotFinalized" };
+				}
+				this.finalizedTrampolines.add(trampolineKey);
+			} catch (err) {
+				logValidationUnavailable(this.logger, proposal, "trampoline-finality", err);
+				return null;
+			}
+		}
+
 		// Every hinted order must use the resolved router, including its loan gas.
 		const wrapper: SettlementWrapper | undefined = record.flashloanHint
 			? flashLoanWrapper(record.flashloanHint, this.flashLoanRouterAddress)
@@ -360,6 +380,8 @@ export class SimulationValidator implements ValidateProposal {
 			authenticator,
 			escrow: this.escrowAddress,
 			trampoline,
+			trampolineFactory: this.trampolineFactory,
+			subSolver: proposal.subSolver,
 			order: simulationOrder(
 				record.order,
 				proposal.orderUid,

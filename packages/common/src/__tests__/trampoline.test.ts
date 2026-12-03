@@ -1,8 +1,8 @@
 import type { Address, Hex } from "viem";
 import { decodeFunctionData, keccak256, toHex } from "viem";
 import { describe, expect, it } from "vitest";
-
 import { TrampolineAbi } from "../abis/trampoline.js";
+import { TrampolineFactoryAbi } from "../abis/trampoline-factory.js";
 import { encodeTrampolineInteractions } from "../trampoline.js";
 import type { ContractInteraction, Proposal } from "../types.js";
 
@@ -29,14 +29,36 @@ function sampleInteractions(): ContractInteraction[] {
 	];
 }
 
-const trampoline: Address = "0x0000000000000000000000000000000000001234";
+const trampoline = {
+	address: "0x0000000000000000000000000000000000001234",
+	factory: "0x0000000000000000000000000000000000001235",
+	subSolver: "0x0000000000000000000000000000000000001236",
+} as const;
 const sellToken: Address = "0x0000000000000000000000000000000000005678";
 const buyToken: Address = "0x0000000000000000000000000000000000009abc";
 const signature: Hex = `0x${"00".repeat(65)}`;
 
 describe("trampoline encoding", () => {
+	it("ensures deployment before funding the Trampoline", () => {
+		const [ensureDeployed, transfer, execute] = encodeTrampolineInteractions(
+			trampoline,
+			sampleProposal(),
+			sampleInteractions(),
+			signature,
+		);
+		expect(ensureDeployed.target).toBe(trampoline.factory);
+		expect(ensureDeployed.value).toBe(0n);
+		expect(
+			decodeFunctionData({ abi: TrampolineFactoryAbi, data: ensureDeployed.callData }),
+		).toMatchObject({
+			functionName: "ensureDeployed",
+			args: [trampoline.subSolver],
+		});
+		expect(transfer.target.toLowerCase()).toBe(sellToken.toLowerCase());
+		expect(execute.target).toBe(trampoline.address);
+	});
 	it("transfer calldata has correct selector (0xa9059cbb)", () => {
-		const [transfer] = encodeTrampolineInteractions(
+		const [, transfer] = encodeTrampolineInteractions(
 			trampoline,
 			sampleProposal(),
 			sampleInteractions(),
@@ -49,14 +71,14 @@ describe("trampoline encoding", () => {
 	});
 
 	it("execute calldata has correct selector", () => {
-		const [, execute] = encodeTrampolineInteractions(
+		const [, , execute] = encodeTrampolineInteractions(
 			trampoline,
 			sampleProposal(),
 			sampleInteractions(),
 			signature,
 		);
 
-		expect(execute.target.toLowerCase()).toBe(trampoline.toLowerCase());
+		expect(execute.target.toLowerCase()).toBe(trampoline.address.toLowerCase());
 		expect(execute.value).toBe(0n);
 
 		// Verify selector matches keccak256 of the function signature
@@ -73,7 +95,7 @@ describe("trampoline encoding", () => {
 		const interactions = sampleInteractions();
 		const sig: Hex = `0x${"01".repeat(65)}`;
 
-		const [, execute] = encodeTrampolineInteractions(trampoline, proposal, interactions, sig);
+		const [, , execute] = encodeTrampolineInteractions(trampoline, proposal, interactions, sig);
 
 		const decoded = decodeFunctionData({
 			abi: TrampolineAbi,
@@ -99,7 +121,7 @@ describe("trampoline encoding", () => {
 	});
 
 	it("encodes with empty interactions", () => {
-		const [, execute] = encodeTrampolineInteractions(trampoline, sampleProposal(), [], signature);
+		const [, , execute] = encodeTrampolineInteractions(trampoline, sampleProposal(), [], signature);
 
 		const decoded = decodeFunctionData({
 			abi: TrampolineAbi,

@@ -27,6 +27,8 @@ export interface SimulationParams {
 	authenticator: Address;
 	escrow: Address;
 	trampoline: Address;
+	trampolineFactory: Address;
+	subSolver: Address;
 	order: CowOrder;
 	proposal: ContractProposal;
 	route: readonly ContractInteraction[];
@@ -78,7 +80,7 @@ export function buildSimulation(
 	const settleCalldata = encodeSettle(
 		params.order,
 		params.proposal,
-		params.trampoline,
+		{ address: params.trampoline, factory: params.trampolineFactory, subSolver: params.subSolver },
 		params.route,
 		params.signature,
 		params.preInteractions,

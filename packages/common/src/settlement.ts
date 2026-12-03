@@ -2,7 +2,7 @@ import { BUY_ETH_ADDRESS, OrderKind } from "@cowprotocol/cow-sdk";
 import { type Address, encodeFunctionData, type Hex } from "viem";
 import { GPv2SettlementAbi } from "./abis/gpv2-settlement.js";
 import { WrappedNativeAbi } from "./abis/wrapped-native.js";
-import type { SettlementInteraction } from "./trampoline.js";
+import type { SettlementInteraction, TrampolineInstance } from "./trampoline.js";
 import { encodeTrampolineInteractions } from "./trampoline.js";
 import type { ContractInteraction, Proposal } from "./types.js";
 
@@ -82,7 +82,7 @@ function toInteractionTuples(interactions: readonly SettlementInteraction[]) {
 export function encodeSettle(
 	order: CowOrder,
 	proposal: Proposal,
-	trampoline: Address,
+	trampoline: TrampolineInstance,
 	route: readonly ContractInteraction[],
 	proposalSignature: Hex,
 	preInteractions: readonly SettlementInteraction[],
@@ -105,13 +105,12 @@ export function encodeSettle(
 		signature: order.signature,
 	};
 
-	const [transferIntra, executeIntra] = encodeTrampolineInteractions(
+	const intraInteractions = encodeTrampolineInteractions(
 		trampoline,
 		proposal,
 		route,
 		proposalSignature,
 	);
-	const intraInteractions: SettlementInteraction[] = [transferIntra, executeIntra];
 	if (order.buyToken.toLowerCase() === BUY_ETH_ADDRESS.toLowerCase()) {
 		// The driver appends this in real settlements. Local simulation bypasses
 		// that encoder, so reproduce the unwrap after the route, before payout.

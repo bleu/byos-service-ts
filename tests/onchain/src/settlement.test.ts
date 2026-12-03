@@ -27,6 +27,7 @@ import {
 	hashProposalData,
 	OrderKind,
 	SigningScheme,
+	TrampolineAbi,
 	TrampolineFactoryAbi,
 } from "@byos/common";
 import {
@@ -92,12 +93,16 @@ describe.skipIf(!ENABLED)("on-chain settlement", () => {
 		chain?.cleanup();
 	});
 
-	it.each([false, true])(
-		"unwraps wrapped-native route output before native payout (partial=%s)",
-		async (partiallyFillable) => {
+	it.each([
+		[false, false],
+		[true, false],
+		[false, true],
+	])(
+		"settles native output without draining buffers (partial=%s, deployment reorged=%s)",
+		async (partiallyFillable, deploymentReorged) => {
 			const publicClient = createPublicClient({ chain: foundry, transport: http(chain.rpcUrl) });
 			const user = privateKeyToAccount(chain.keys[4]!);
-			const subSolver = privateKeyToAccount(chain.keys[5]!);
+			const subSolver = privateKeyToAccount(chain.keys[deploymentReorged ? 7 : 5]!);
 			const userWallet = createWalletClient({
 				chain: foundry,
 				transport: http(chain.rpcUrl),
@@ -113,7 +118,7 @@ describe.skipIf(!ENABLED)("on-chain settlement", () => {
 			const receiver = chain.accounts[6]!;
 			// The loaded state has historical timestamps; Anvil advances to wall
 			// clock time on the first transaction, so do not derive expiry from it.
-			const validTo = 0xffffffff;
+			const validTo = deploymentReorged ? 0xfffffffe : 0xffffffff;
 			const wait = async (hash: Hex) => {
 				const receipt = await publicClient.waitForTransactionReceipt({ hash });
 				expect(receipt.status).toBe("success");
@@ -127,14 +132,6 @@ describe.skipIf(!ENABLED)("on-chain settlement", () => {
 					abi: Erc20Abi,
 					functionName: "approve",
 					args: [VAULT_RELAYER, sellAmount],
-				}),
-			);
-			await wait(
-				await solverWallet.writeContract({
-					address: chain.trampolineFactory,
-					abi: TrampolineFactoryAbi,
-					functionName: "ensureDeployed",
-					args: [subSolver.address],
 				}),
 			);
 			const trampoline = await publicClient.readContract({
@@ -215,12 +212,113 @@ describe.skipIf(!ENABLED)("on-chain settlement", () => {
 					signature: user.address,
 				},
 				proposal,
-				trampoline,
+				{ address: trampoline, factory: chain.trampolineFactory, subSolver: subSolver.address },
 				route,
 				signature,
 				[],
 				[],
 			);
+			const balanceOf = (address: Address) =>
+				publicClient.readContract({
+					address: WETH,
+					abi: Erc20Abi,
+					functionName: "balanceOf",
+					args: [address],
+				});
+			const snapshot = () =>
+				publicClient.request({ method: "evm_snapshot" as never }) as Promise<Hex>;
+			const revert = (id: Hex) =>
+				publicClient.request({ method: "evm_revert" as never, params: [id] as never });
+			if (deploymentReorged) {
+				// Give settlement enough existing liquidity to mask a missing route.
+				await wait(
+					await solverWallet.sendTransaction({ to: WETH, value: fill, data: "0xd0e30db0" }),
+				);
+				await wait(
+					await solverWallet.writeContract({
+						address: WETH,
+						abi: Erc20Abi,
+						functionName: "transfer",
+						args: [GPV2_SETTLEMENT, fill],
+					}),
+				);
+			}
+			const beforeDeployment = await snapshot();
+			await wait(
+				await solverWallet.writeContract({
+					address: chain.trampolineFactory,
+					abi: TrampolineFactoryAbi,
+					functionName: "ensureDeployed",
+					args: [subSolver.address],
+				}),
+			);
+			// Simulate successfully on the chain where the deployment exists.
+			await publicClient.call({
+				account: solverWallet.account,
+				to: GPV2_SETTLEMENT,
+				data: calldata,
+			});
+			if (deploymentReorged) {
+				// Orphan the deployment while retaining the prepared order and buffers.
+				expect(await revert(beforeDeployment)).toBe(true);
+				expect(await publicClient.getCode({ address: trampoline })).toBeUndefined();
+				const beforeUnsafeSettlement = await snapshot();
+				const bufferBefore = await balanceOf(GPV2_SETTLEMENT);
+				const receiverBefore = await publicClient.getBalance({ address: receiver });
+				const { args } = decodeFunctionData({ abi: GPv2SettlementAbi, data: calldata });
+				// The previous two-interaction encoding silently succeeds and strands input.
+				const unguarded = encodeFunctionData({
+					abi: GPv2SettlementAbi,
+					functionName: "settle",
+					args: [args[0], args[1], args[2], [args[3][0], args[3][1].slice(1), args[3][2]]],
+				});
+				await wait(await solverWallet.sendTransaction({ to: GPV2_SETTLEMENT, data: unguarded }));
+				expect(await balanceOf(trampoline)).toBe(fill);
+				expect(await balanceOf(GPV2_SETTLEMENT)).toBe(bufferBefore - fill);
+				expect(await publicClient.getBalance({ address: receiver })).toBe(receiverBefore + fill);
+				expect(await revert(beforeUnsafeSettlement)).toBe(true);
+
+				// A route that supplies no output must still fail the floor even
+				// when buffers could pay the user. Deployment and funding roll back.
+				const badSignature = await subSolver.sign({
+					hash: hashProposalData(
+						byosDomain(foundry.id, chain.trampolineFactory),
+						proposal,
+						computeInteractionsHash([]),
+					),
+				});
+				const failingInteractions = args[3][1].map((interaction, index) =>
+					index === 2
+						? {
+								...interaction,
+								callData: encodeFunctionData({
+									abi: TrampolineAbi,
+									functionName: "execute",
+									args: [proposal, [], badSignature],
+								}),
+							}
+						: interaction,
+				);
+				const failingSettlement = encodeFunctionData({
+					abi: GPv2SettlementAbi,
+					functionName: "settle",
+					args: [args[0], args[1], args[2], [args[3][0], failingInteractions, args[3][2]]],
+				});
+				const userBalanceBefore = await balanceOf(user.address);
+				const failedHash = await solverWallet.sendTransaction({
+					to: GPV2_SETTLEMENT,
+					data: failingSettlement,
+					gas: 3_000_000n,
+				});
+				expect((await publicClient.waitForTransactionReceipt({ hash: failedHash })).status).toBe(
+					"reverted",
+				);
+				expect(await balanceOf(user.address)).toBe(userBalanceBefore);
+				expect(await balanceOf(trampoline)).toBe(0n);
+				expect(await balanceOf(GPV2_SETTLEMENT)).toBe(bufferBefore);
+				expect(await publicClient.getCode({ address: trampoline })).toBeUndefined();
+			}
+			const bufferBefore = await balanceOf(GPV2_SETTLEMENT);
 			const before = await publicClient.getBalance({ address: receiver });
 			// Existing settlement buffers must not mask a missing unwrap.
 			await publicClient.request({
@@ -242,6 +340,9 @@ describe.skipIf(!ENABLED)("on-chain settlement", () => {
 			).rejects.toThrow();
 			await wait(await solverWallet.sendTransaction({ to: GPV2_SETTLEMENT, data: calldata }));
 			expect(await publicClient.getBalance({ address: receiver })).toBe(before + fill);
+			expect(await balanceOf(trampoline)).toBe(0n);
+			expect(await balanceOf(GPV2_SETTLEMENT)).toBe(bufferBefore);
+			expect(await publicClient.getCode({ address: trampoline })).toBeDefined();
 		},
 	);
 
