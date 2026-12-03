@@ -267,6 +267,7 @@ export async function seedProposal(
 		penaltyTxHash?: string | null;
 		auctionId?: number;
 		settlementPenaltyCap?: bigint | null;
+		auctionGasPrice?: string | null;
 		simulationBuyAmount?: bigint | null;
 		sellTokenRefPrice?: string | null;
 	},
@@ -314,6 +315,7 @@ export async function seedProposal(
 					sellTokenRefPrice: overrides.sellTokenRefPrice ?? null,
 					auctionId,
 					settlementPenaltyCap: overrides.settlementPenaltyCap?.toString() ?? null,
+					auctionGasPrice: overrides.auctionGasPrice ?? null,
 					clearingPrices: {},
 					simulationBuyAmount: overrides.simulationBuyAmount?.toString() ?? null,
 				})

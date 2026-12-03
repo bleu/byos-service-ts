@@ -15,7 +15,7 @@ import type { Notification } from "./api/types.js";
 
 export const RETRY_RECONCILIATION_REASON = "Debit operation exhausted retries or requires review";
 
-const POLICY_VERSION = "confirmed-abandonment-v1";
+const POLICY_VERSION = "confirmed-abandonment-v2";
 const abandonmentKinds = new Set(["cancelled", "expired", "fail"]);
 
 /** Only complete, auction-scoped attribution can authorize a financial action. */
@@ -110,6 +110,8 @@ export async function recordSettlementNotification(
 		const legacyCharge = first.penaltyTxHash !== null || legacyDebit !== undefined;
 		const cap = first.settlementPenaltyCap;
 		const validCap = cap !== null && /^\d+$/.test(cap);
+		const gasPrice = first.auctionGasPrice;
+		const validGasPrice = gasPrice !== null && /^\d+$/.test(gasPrice);
 		const [attempt] = current
 			? [current]
 			: await tx
@@ -121,19 +123,25 @@ export async function recordSettlementNotification(
 						proposalId: first.id,
 						orderUid: first.orderUid,
 						penaltyCap: validCap ? cap : null,
-						amount: validCap ? nonSettlementDebit(BigInt(cap)).toString() : null,
+						auctionGasPrice: validGasPrice ? gasPrice : null,
+						amount:
+							validCap && validGasPrice
+								? nonSettlementDebit(BigInt(cap), BigInt(gasPrice)).toString()
+								: null,
 						policyVersion: POLICY_VERSION,
 						penaltyTxHash: first.penaltyTxHash,
 						// Solution merging is forbidden by this service. Preserve unexpected merged
 						// evidence for review instead of inventing a cap or charging each member.
-						...(legacyCharge || ids.length > 1 || !validCap
+						...(legacyCharge || ids.length > 1 || !validCap || !validGasPrice
 							? {
 									status: "needs_reconciliation",
 									reconciliationReason: legacyCharge
 										? "Legacy abandonment debit requires review"
 										: ids.length > 1
 											? "Unexpected merged settlement"
-											: "Missing penalty cap snapshot",
+											: !validCap
+												? "Missing penalty cap snapshot"
+												: "Missing or invalid auction gas price snapshot",
 								}
 							: {}),
 					})

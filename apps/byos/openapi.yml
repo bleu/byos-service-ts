@@ -535,8 +535,10 @@ components:
           `DriverCancelled` for a driver cancellation or `SettlementReverted`
           for an on-chain revert. Only reverts carry `settlementTxHash`.
           Status alone does not authorize an escrow debit. Reverts use the
-          existing gas + c_l policy; cancellations require matching start and
-          abandonment evidence and use 10% of the snapshotted c_l.
+          gas + c_l policy; cancellations require matching start and
+          abandonment evidence and use the snapshotted c_l plus 25,000 gas
+          at the bid's auction effectiveGasPrice. This is a fixed cancellation
+          allowance; it does not require a mined cancellation receipt.
         - `penalized` — legacy status for an escrow debit. Current writers
           preserve the outcome status and record `penaltyTxHash`.
         - `simFailed` — the settlement simulation reverted.

@@ -222,6 +222,7 @@ describe("/notify settlement outcomes", () => {
 			status: "submitted",
 			auctionId,
 			settlementPenaltyCap: 10000n,
+			auctionGasPrice: "2",
 			...(subSolver ? { subSolver } : {}),
 		});
 	}
@@ -271,8 +272,7 @@ describe("/notify settlement outcomes", () => {
 	});
 
 	// A driver-confirmed abandonment ("won but never settled", ADR-0003)
-	// queues the 0.1 × c_l non-settlement debit; the pending charge lives in
-	// the penalties queue, not in proposal state.
+	// queues c_l plus the cancellation gas allowance in the settlement attempt.
 	it("abandoned submission queues a non-settlement penalty", async () => {
 		const cases = [
 			{ kind: "cancelled", auctionId: 114, uidByte: "c5" },
@@ -291,6 +291,7 @@ describe("/notify settlement outcomes", () => {
 
 			const pending = await penaltiesFor(id);
 			expect(pending, `${kind} must queue exactly one non-settlement penalty`).toHaveLength(1);
+			expect(pending[0]?.amount).toBe(60_000n); // 10,000 + 25,000 × 2 wei
 			expect(pending[0]?.subSolver.toLowerCase()).toBe(
 				"0x0101010101010101010101010101010101010101",
 			);

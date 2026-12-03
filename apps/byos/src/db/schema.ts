@@ -215,6 +215,7 @@ export const settlementAttempts = pgTable(
 		proposalId: bigint("proposal_id", { mode: "number" }).notNull(),
 		orderUid: text("order_uid").notNull(),
 		penaltyCap: text("penalty_cap"),
+		auctionGasPrice: text("auction_gas_price"),
 		amount: text(),
 		policyVersion: text("policy_version").notNull(),
 		startedAt: timestamp("started_at", { withTimezone: true }),
@@ -230,7 +231,12 @@ export const settlementAttempts = pgTable(
 		index("settlement_attempts_status_idx").on(table.status),
 		check(
 			"settlement_attempt_eligibility",
-			sql`${table.status} <> 'eligible' OR (${table.startedAt} IS NOT NULL AND ${table.abandonedAt} IS NOT NULL AND ${table.abandonmentKind} IS NOT NULL AND ${table.abandonmentKind} IN ('cancelled', 'expired', 'fail') AND ${table.amount} IS NOT NULL AND ${table.penaltyCap} IS NOT NULL AND ${table.outcome} IS NULL AND ${table.amount}::numeric > 0 AND ${table.amount}::numeric = trunc(${table.penaltyCap}::numeric / 10))`,
+			sql`${table.status} <> 'eligible' OR (${table.startedAt} IS NOT NULL AND ${table.abandonedAt} IS NOT NULL AND ${table.abandonmentKind} IS NOT NULL AND ${table.abandonmentKind} IN ('cancelled', 'expired', 'fail') AND ${table.amount} IS NOT NULL AND ${table.penaltyCap} IS NOT NULL AND ${table.outcome} IS NULL AND ${table.amount}::numeric > 0 AND CASE ${table.policyVersion}
+        WHEN 'confirmed-abandonment-v1' THEN ${table.amount}::numeric = trunc(${table.penaltyCap}::numeric / 10)
+        WHEN 'confirmed-abandonment-v2' THEN ${table.auctionGasPrice} IS NOT NULL
+          AND ${table.auctionGasPrice} ~ '^[0-9]+$' AND ${table.penaltyCap} ~ '^[0-9]+$'
+          AND ${table.amount}::numeric = ${table.penaltyCap}::numeric + 25000 * ${table.auctionGasPrice}::numeric
+        ELSE false END)`,
 		),
 	],
 );

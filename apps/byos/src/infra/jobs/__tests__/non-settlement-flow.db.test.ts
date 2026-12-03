@@ -28,6 +28,7 @@ const logger = pino({ level: "silent" });
 const subSolver = "0x0101010101010101010101010101010101010101" as const;
 const hash = `0x${"aa".repeat(32)}` as Hex;
 const cap = 10_000n;
+const cancellationAmount = 35_000n; // cap + 25,000 gas at the bid's 1 wei gas price.
 let nextId = 1;
 beforeEach(async () => {
 	ctx = await createTestDb();
@@ -155,10 +156,47 @@ describe("non-settlement authorization", () => {
 		await notify(id, "cancelled");
 		await notify(id, "cancelled");
 		const w = await debit();
-		expect(w.sign).toHaveBeenCalledExactlyOnceWith(subSolver, cap / 10n, expect.any(String));
+		expect(w.sign).toHaveBeenCalledExactlyOnceWith(
+			subSolver,
+			cancellationAmount,
+			expect.any(String),
+		);
 		await runNonSettlementDebits({ ...w.config, workerId: "successor" }, new Map());
 		expect(w.sign).toHaveBeenCalledTimes(1);
 	});
+	it.each([null, "", "-1", "1.5", "invalid"])(
+		"requires reconciliation for an invalid auction gas price (%s)",
+		async (auctionGasPrice) => {
+			const id = await bid();
+			await ctx.db.update(proposals).set({ auctionGasPrice }).where(eq(proposals.id, id));
+			await notify(id, "settlementStarted");
+			await notify(id, "cancelled");
+			expect((await debit()).sign).not.toHaveBeenCalled();
+			expect(await attemptFor(id)).toMatchObject({
+				status: "needs_reconciliation",
+				amount: null,
+				auctionGasPrice: null,
+				reconciliationReason: "Missing or invalid auction gas price snapshot",
+			});
+		},
+	);
+	it.each([
+		{ penaltyCap: "0", auctionGasPrice: "2", amount: "50000", status: "eligible" },
+		{ penaltyCap: "15", auctionGasPrice: "0", amount: "15", status: "eligible" },
+		{ penaltyCap: "0", auctionGasPrice: "0", amount: "0", status: "cancelled" },
+	])(
+		"handles zero policy inputs ($penaltyCap, $auctionGasPrice)",
+		async ({ penaltyCap, auctionGasPrice, amount, status }) => {
+			const id = await bid();
+			await ctx.db
+				.update(proposals)
+				.set({ settlementPenaltyCap: penaltyCap, auctionGasPrice })
+				.where(eq(proposals.id, id));
+			await notify(id, "settlementStarted");
+			await notify(id, "cancelled");
+			expect(await attemptFor(id)).toMatchObject({ amount, status, auctionGasPrice });
+		},
+	);
 	it("accepts abandonment before start without losing the evidence", async () => {
 		const id = await bid();
 		await notify(id, "expired");
@@ -232,7 +270,9 @@ describe("durable non-settlement execution", () => {
 		expect(successor.sign).not.toHaveBeenCalled();
 		const attempt = await attemptFor(id);
 		expect(attempt.status).toBe("debited");
-		expect(attempt.amount).toBe((cap / 10n).toString());
+		expect(attempt.amount).toBe(cancellationAmount.toString());
+		expect(attempt.auctionGasPrice).toBe("1");
+		expect(attempt.policyVersion).toBe("confirmed-abandonment-v2");
 	});
 	it.each([false, true])(
 		"records a reconciliation case when a late success conflicts with a debit (landed: %s)",
@@ -288,17 +328,17 @@ describe("durable non-settlement execution", () => {
 		await notify(id, "cancelled");
 		expect((await debit()).sign).not.toHaveBeenCalled();
 	});
-	it("uses the bid's cap snapshot even if a later price or config differs", async () => {
+	it("freezes the bid's cap and gas price even if later inputs differ", async () => {
 		const id = await bid();
 		await notify(id, "settlementStarted");
 		await ctx.db
 			.update(proposals)
-			.set({ settlementPenaltyCap: "999999999" })
+			.set({ settlementPenaltyCap: "999999999", auctionGasPrice: "999999999" })
 			.where(eq(proposals.id, id));
 		await notify(id, "cancelled");
 		expect((await debit()).sign).toHaveBeenCalledExactlyOnceWith(
 			subSolver,
-			cap / 10n,
+			cancellationAmount,
 			expect.any(String),
 		);
 	});
@@ -496,7 +536,11 @@ it.each([false, true])(
 		await runNonSettlementDebits(w.config, new Map());
 		await runNonSettlementDebits(w.config, new Map());
 		await runRevertDebits(w.config, new Map());
-		expect(w.sign).toHaveBeenCalledExactlyOnceWith(subSolver, cap / 10n, expect.any(String));
+		expect(w.sign).toHaveBeenCalledExactlyOnceWith(
+			subSolver,
+			cancellationAmount,
+			expect.any(String),
+		);
 		expect(await store.getIncludingLog(ctx.db, id)).toMatchObject({
 			status: "settleFailed",
 			rejectionReason: "DriverCancelled",
@@ -520,7 +564,7 @@ it.each(["UnknownOutput", "SolverOutbid"] as const)(
 		});
 		expect((await debit()).sign).toHaveBeenCalledExactlyOnceWith(
 			subSolver,
-			cap / 10n,
+			cancellationAmount,
 			expect.any(String),
 		);
 	},

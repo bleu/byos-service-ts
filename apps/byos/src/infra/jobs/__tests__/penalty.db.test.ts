@@ -422,7 +422,7 @@ describe("non-settlement debits", () => {
 		return candidate.id;
 	}
 
-	it("debits a queued penalty at 0.1 c_l exactly once", async () => {
+	it("debits a queued penalty at c_l plus the cancellation gas allowance exactly once", async () => {
 		const proposalId = await queuedPenalty();
 		const calls: bigint[] = [];
 		const operator: LegacyDebitEscrow = {
@@ -443,7 +443,7 @@ describe("non-settlement debits", () => {
 		await runNonSettlementDebits(config(operator, events), attempts);
 		await runNonSettlementDebits(config(operator, events), attempts);
 
-		expect(calls).toEqual([C_L / 10n]);
+		expect(calls).toEqual([C_L + 25_000n * BigInt(BASE_SOLUTION_PRICES.auctionGasPrice)]);
 		expect(events.filter((e) => e.kind.type === "nonSettlementDebited")).toHaveLength(1);
 		// penalty_tx_hash is now set; proposal stays lost in proposals_log
 		const after = await store.getIncludingLog(ctx.db, proposalId);
