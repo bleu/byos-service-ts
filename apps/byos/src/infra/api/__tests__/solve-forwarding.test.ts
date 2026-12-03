@@ -13,7 +13,6 @@ describe("sub-solver forwarding", () => {
 		const fetch = vi.fn(async () => new Response("{}"));
 		vi.stubGlobal("fetch", fetch);
 		const app = createSolveRoute({
-			trampolineFactory: "0x2222222222222222222222222222222222221234",
 			db: {} as SolveConfig["db"],
 			candidateStore: {} as SolveConfig["candidateStore"],
 			validator: {} as SolveConfig["validator"],
@@ -44,7 +43,6 @@ describe("sub-solver forwarding", () => {
 
 it("does not select cached candidates for unsupported bundle orders", async () => {
 	const app = createSolveRoute({
-		trampolineFactory: "0x2222222222222222222222222222222222221234",
 		db: {} as SolveConfig["db"],
 		candidateStore: {
 			getAll: () => [{ orderUid: nativeBuyAuctionOrder.uid }],

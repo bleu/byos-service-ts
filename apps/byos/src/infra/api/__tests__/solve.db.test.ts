@@ -1,4 +1,4 @@
-import { TrampolineAbi, TrampolineFactoryAbi } from "@byos/common";
+import { TrampolineAbi } from "@byos/common";
 import { Hono } from "hono";
 import type { Address, Hex } from "viem";
 import { decodeFunctionData } from "viem";
@@ -94,7 +94,6 @@ function createSolveApp(candidateStore: CandidateStore) {
 	return new Hono().route(
 		"/",
 		createSolveRoute({
-			trampolineFactory: "0x2222222222222222222222222222222222221234",
 			db: ctx.db,
 			candidateStore,
 			validator: {
@@ -148,19 +147,9 @@ describe("/solve pricing uses simulated sell-order delivery", () => {
 		expect(json.solutions).toHaveLength(1);
 		const solution = json.solutions[0]!;
 		expect(solution.prices[buyToken]).toBe(nativeBuyAuctionOrder.fullSellAmount);
-		// Deployment, funding, and execution; native unwrapping belongs to the driver.
-		expect(solution.interactions).toHaveLength(3);
-		expect(
-			decodeFunctionData({
-				abi: TrampolineFactoryAbi,
-				data: solution.interactions[0]!.callData as Hex,
-			}),
-		).toMatchObject({
-			functionName: "ensureDeployed",
-			args: ["0xe05fcC23807536bEe418f142D19fa0d21BB0cfF7"],
-		});
+		// Only funding and trampoline execution: no solver-supplied unwrap.
+		expect(solution.interactions).toHaveLength(2);
 		expect(solution.interactions.map((i) => i.target.toLowerCase())).toEqual([
-			"0x2222222222222222222222222222222222221234",
 			sellToken,
 			TRAMPOLINE.toLowerCase(),
 		]);
@@ -285,7 +274,7 @@ describe("/solve pricing uses simulated sell-order delivery", () => {
 		expect(solution.trades[0]).toMatchObject({ fee: "130000", executedAmount: "870000" });
 		const execute = decodeFunctionData({
 			abi: TrampolineAbi,
-			data: solution.interactions[2]!.callData as Hex,
+			data: solution.interactions[1]!.callData as Hex,
 		});
 		expect(execute.functionName).toBe("execute");
 		if (execute.functionName !== "execute") throw new Error("expected trampoline execute");

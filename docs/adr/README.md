@@ -33,5 +33,3 @@ This directory holds the ADRs for the BYOS service. Domain ADRs (0001–0003, 00
 - [0023 — Sub-solver Cycles Keep Late Routes](0023-subsolver-late-routes.md): fire-and-forget concurrent cycles, streamed submissions, per-order in-flight dedupe
 
 - [0024 — Simulation-based Sell-order Pricing](0024-simulation-based-sell-pricing.md): share simulated sell-order over-delivery through midpoint pricing, preserving exact-output buy-order funding
-
-- [0025 — Trampoline Deployment Finality](0025-trampoline-deployment-finality.md): finalized deployment admission and atomic settlement recovery after a reorg

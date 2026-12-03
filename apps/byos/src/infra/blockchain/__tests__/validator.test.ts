@@ -151,7 +151,7 @@ function submittedProposal(): Proposal {
 		status: "submitted",
 		rejectionReason: null,
 		gasUsed: null,
-		// Pre-populated so validate() never resolves the trampoline via RPC.
+		// A pre-populated address must still pass finalized deployment resolution.
 		trampoline: TRAMPOLINE,
 		settlementTxHash: null,
 		penaltyTxHash: null,
@@ -373,8 +373,8 @@ describe("SimulationValidator native-buy settlement", () => {
 		});
 		expect(decoded.args[0][1]!.toLowerCase()).toBe(BUY_ETH_ADDRESS.toLowerCase());
 		expect(decoded.args[2][0]!.signature).toBe(record.order.signature);
-		expect(decoded.args[3][1]).toHaveLength(4);
-		expect(decoded.args[3][1][3]!.target.toLowerCase()).toBe(proposal.buyToken.toLowerCase());
+		expect(decoded.args[3][1]).toHaveLength(3);
+		expect(decoded.args[3][1][2]!.target.toLowerCase()).toBe(proposal.buyToken.toLowerCase());
 		expect(record.order.buyToken.toLowerCase()).toBe(nativeBuyAuctionOrder.buyToken.toLowerCase());
 	});
 });
@@ -491,11 +491,7 @@ describe("SimulationValidator", () => {
 					validUntil: proposal.validUntil,
 					nonce: proposal.nonce,
 				},
-				{
-					address: proposal.trampoline as Address,
-					factory: TRAMPOLINE_FACTORY,
-					subSolver: proposal.subSolver,
-				},
+				proposal.trampoline as Address,
 				proposal.interactions,
 				proposal.signature,
 				record.preInteractions,
@@ -1691,6 +1687,7 @@ describe("Trampoline deployment finality", () => {
 		expect((await validator.validate(activeProposal()))?.kind).toBe("accept");
 		// Only finalized existence is cached; a missing deployment must be retried.
 		expect(node.codeCalls).toHaveLength(2);
+		expect(node.counts.addressOf).toBe(2);
 		expect(node.counts.simulateV1).toBe(2);
 	});
 

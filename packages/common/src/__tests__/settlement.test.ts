@@ -54,15 +54,7 @@ describe("settlement encoding", () => {
 				partiallyFillable: true,
 			};
 			const proposal = { ...fixtureProposal(), sellAmount: fixtureOrder().sellAmount / 2n };
-			const calldata = encodeSettle(
-				order,
-				proposal,
-				{ address: trampolineAddr, factory: trampolineAddr, subSolver: trampolineAddr },
-				[],
-				proposalSig,
-				[],
-				[],
-			);
+			const calldata = encodeSettle(order, proposal, trampolineAddr, [], proposalSig, [], []);
 			const decoded = decodeFunctionData({ abi: GPv2SettlementAbi, data: calldata });
 			const [tokens, , trades, interactions] = decoded.args;
 			expect(tokens[1]!.toLowerCase()).toBe(BUY_ETH_ADDRESS.toLowerCase());
@@ -70,8 +62,8 @@ describe("settlement encoding", () => {
 			expect(trades[0]!.executedAmount).toBe(
 				kind === OrderKind.SELL ? proposal.sellAmount : proposal.quoteBuyAmount,
 			);
-			expect(interactions[1]).toHaveLength(4);
-			const unwrap = interactions[1][3]!;
+			expect(interactions[1]).toHaveLength(3);
+			const unwrap = interactions[1][2]!;
 			expect(unwrap.target.toLowerCase()).toBe(proposal.buyToken.toLowerCase());
 			expect(unwrap.value).toBe(0n);
 			expect(
@@ -87,14 +79,14 @@ describe("settlement encoding", () => {
 		const calldata = encodeSettle(
 			fixtureOrder(),
 			fixtureProposal(),
-			{ address: trampolineAddr, factory: trampolineAddr, subSolver: trampolineAddr },
+			trampolineAddr,
 			[],
 			proposalSig,
 			[],
 			[],
 		);
 		const decoded = decodeFunctionData({ abi: GPv2SettlementAbi, data: calldata });
-		expect(decoded.args[3][1]).toHaveLength(3);
+		expect(decoded.args[3][1]).toHaveLength(2);
 	});
 	it("settle calldata is stable and non-empty", () => {
 		const route: ContractInteraction[] = [
@@ -108,7 +100,7 @@ describe("settlement encoding", () => {
 		const calldata = encodeSettle(
 			fixtureOrder(),
 			fixtureProposal(),
-			{ address: trampolineAddr, factory: trampolineAddr, subSolver: trampolineAddr },
+			trampolineAddr,
 			route,
 			proposalSig,
 			[],
@@ -121,7 +113,7 @@ describe("settlement encoding", () => {
 		const calldata2 = encodeSettle(
 			fixtureOrder(),
 			fixtureProposal(),
-			{ address: trampolineAddr, factory: trampolineAddr, subSolver: trampolineAddr },
+			trampolineAddr,
 			route,
 			proposalSig,
 			[],
@@ -134,15 +126,7 @@ describe("settlement encoding", () => {
 		const order = { ...fixtureOrder(), kind: OrderKind.BUY, signingScheme: SigningScheme.Eip1271 };
 		const proposal = fixtureProposal();
 
-		const calldata = encodeSettle(
-			order,
-			proposal,
-			{ address: trampolineAddr, factory: trampolineAddr, subSolver: trampolineAddr },
-			[],
-			proposalSig,
-			[],
-			[],
-		);
+		const calldata = encodeSettle(order, proposal, trampolineAddr, [], proposalSig, [], []);
 
 		// Verify the calldata is non-empty (detailed decode would require full ABI decode)
 		expect(calldata.length).toBeGreaterThan(10);
@@ -172,7 +156,7 @@ describe("settlement encoding", () => {
 		const calldata = encodeSettle(
 			fixtureOrder(),
 			fixtureProposal(),
-			{ address: trampolineAddr, factory: trampolineAddr, subSolver: trampolineAddr },
+			trampolineAddr,
 			[],
 			proposalSig,
 			pre,

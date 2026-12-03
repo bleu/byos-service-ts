@@ -14,8 +14,6 @@ describe("simulation state overrides", () => {
 			settlement: "0x9008D19f58AAbD9eD0D60971565AA8510560ab41",
 			authenticator: AUTHENTICATOR,
 			escrow: ESCROW,
-			trampolineFactory: ESCROW,
-			subSolver: ESCROW,
 			trampoline: "0x4444444444444444444444444444444444441234",
 			order: {
 				sellToken: "0xB1F1ee126e9c96231Cc3d3fAD7C08b4cf873b1f1",
