@@ -134,6 +134,11 @@ paths:
         Returns `400 ProposalRejected` with a typed `reason` when validation
         fails. Returns `400 noActiveAuction` when no auction is running.
 
+        The sub-solver's Trampoline must exist in finalized chain state.
+        A recent deployment returns `400 ProposalRejected` with reason
+        `TrampolineNotFinalized`; retry after deployment finalizes. RPCs must
+        support `eth_getCode` with the `finalized` block tag.
+
         Proposals are immutable — there is no update operation. Multiple
         alternatives for the same order may coexist. A new `POST` does not
         cancel older alternatives; withdraw a specific candidate with a signed
@@ -563,6 +568,9 @@ components:
 
         - `InsufficientEscrow` — the sub-solver's escrow balance is below
           the required minimum. Fix: deposit escrow and resubmit.
+        - `TrampolineNotFinalized` — the sub-solver's Trampoline is absent
+          from finalized chain state. Deploy it (an escrow deposit does this)
+          and retry after finality.
         - `UnsupportedOrder` — the order is outside the simulation envelope
           (general Atomic Bundle wrappers or non-erc20 balances; ordinary hooks and
           dedicated FlashLoanRouter orders are supported).
@@ -612,6 +620,7 @@ components:
         - SettlementReverted
         - ProposedSlippageOutrange
         - SimulationMissingExecutedEvent
+        - TrampolineNotFinalized
     ProposalRejectionReason:
       description: |
         A predefined lifecycle rejection reason, or, for `simFailed`, the decoded

@@ -122,6 +122,8 @@ export const RejectionReason = {
 	ProposedSlippageOutrange: "ProposedSlippageOutrange",
 	/** Simulation succeeded but the trampoline did not emit an Executed event. */
 	SimulationMissingExecutedEvent: "SimulationMissingExecutedEvent",
+	/** The Trampoline deployment is absent from finalized chain state; retry after finality. */
+	TrampolineNotFinalized: "TrampolineNotFinalized",
 	/** A required token native price is unavailable — cannot evaluate a native-value guard. */
 	NativePriceUnavailable: "NativePriceUnavailable",
 	/** @deprecated Historical response value; pending siblings no longer block validation. */
@@ -152,6 +154,7 @@ export const rejectionReasonSchema = z.enum([
 	RejectionReason.SolverOutbid,
 	RejectionReason.ProposedSlippageOutrange,
 	RejectionReason.SimulationMissingExecutedEvent,
+	RejectionReason.TrampolineNotFinalized,
 	RejectionReason.NativePriceUnavailable,
 	RejectionReason.InflightPriceUnavailable,
 	RejectionReason.AuctionClosed,

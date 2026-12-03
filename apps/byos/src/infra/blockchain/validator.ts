@@ -195,7 +195,7 @@ export class SimulationValidator implements ValidateProposal {
 		private readonly flashLoanRouterAddress: Address = DEFAULT_FLASH_LOAN_ROUTER,
 	) {}
 
-	private async resolveTrampoline(subSolver: Address): Promise<Address> {
+	private async resolveTrampoline(subSolver: Address): Promise<Address | null> {
 		const key = subSolver.toLowerCase();
 		const cached = this.trampolineCache.get(key);
 		if (cached) return cached;
@@ -206,6 +206,11 @@ export class SimulationValidator implements ValidateProposal {
 			functionName: "addressOf",
 			args: [subSolver],
 		});
+
+		// addressOf computes a CREATE2 address even when no contract exists.
+		// Cache it only once deployment is present in finalized chain state.
+		const code = await this.publicClient.getCode({ address: trampoline, blockTag: "finalized" });
+		if (!code || code === "0x") return null;
 
 		this.trampolineCache.set(key, trampoline);
 		return trampoline;
@@ -322,9 +327,7 @@ export class SimulationValidator implements ValidateProposal {
 		// Multicall3 batch can combine them on a cold cache. Keep failure
 		// classification per call: a trampoline revert is terminal, RPC errors defer.
 		const [trampolineResult, authenticatorResult] = await Promise.allSettled([
-			proposal.trampoline
-				? Promise.resolve(proposal.trampoline)
-				: this.resolveTrampoline(proposal.subSolver),
+			this.resolveTrampoline(proposal.subSolver),
 			this.resolveAuthenticator(),
 		]);
 		if (trampolineResult.status === "rejected") {
@@ -347,6 +350,7 @@ export class SimulationValidator implements ValidateProposal {
 			return null;
 		}
 		const trampoline = trampolineResult.value;
+		if (!trampoline) return { kind: "reject", reason: "TrampolineNotFinalized" };
 		const authenticator = authenticatorResult.value;
 
 		// Every hinted order must use the resolved router, including its loan gas.
