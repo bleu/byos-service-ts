@@ -13,6 +13,7 @@ import type { CandidateStore } from "../candidate-store.js";
 import { errorHandler } from "./error.js";
 import { bearerAuth, ipRateLimit } from "./middleware.js";
 import { createNotifyRoute } from "./notify.js";
+import type { ProposalPayloadLimits } from "./proposal-limits.js";
 import { createPublicRoutes } from "./routes.js";
 import { createSolveRoute } from "./solve.js";
 
@@ -48,6 +49,7 @@ export interface AppContext {
  * listener is driver-facing and never rate limited, so it does not carry these.
  */
 export interface PublicAppContext extends AppContext {
+	proposalLimits?: ProposalPayloadLimits;
 	/** Defaults to the allowAll stub, so tests need no Redis. */
 	rateLimiter?: RateLimiter;
 	/** Defaults to the unknownBalances stub, admitting everyone at the
@@ -91,6 +93,7 @@ export function createPublicApp(ctx: PublicAppContext): Hono {
 	);
 
 	const routes = createPublicRoutes({
+		proposalLimits: ctx.proposalLimits,
 		db: ctx.db,
 		chainId: ctx.chainId,
 		trampolineFactory: ctx.trampolineFactory,

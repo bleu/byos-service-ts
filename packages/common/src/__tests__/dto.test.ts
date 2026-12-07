@@ -4,12 +4,32 @@ import {
 	createProposalRequestSchema,
 	createProposalResponseSchema,
 	getProposalResponseSchema,
+	hexString,
 	isTerminalStatus,
 	listProposalsResponseSchema,
 	rejectionReasonSchema,
 	Status,
 	statusSchema,
+	u256String,
 } from "../dto.js";
+
+describe("bounded wire primitives", () => {
+	it("rejects long decimal strings without attempting an unbounded conversion", () => {
+		expect(u256String.safeParse("1".repeat(100_000)).success).toBe(false);
+		expect(u256String.safeParse((2n ** 256n - 1n).toString()).success).toBe(true);
+		expect(u256String.safeParse((2n ** 256n).toString()).success).toBe(false);
+	});
+
+	it("validates long hex without a stack overflow and preserves byte grammar", () => {
+		expect(hexString.safeParse(`0x${"ab".repeat(100_000)}`).success).toBe(true);
+		for (const value of ["0xabc", "abc", "0xzz", "0Xab"]) {
+			expect(hexString.safeParse(value).success).toBe(false);
+		}
+		for (const value of ["", "0x", "abcd", "0xabCD"]) {
+			expect(hexString.safeParse(value).success).toBe(true);
+		}
+	});
+});
 
 describe("DTO schemas", () => {
 	describe("createProposalRequestSchema", () => {

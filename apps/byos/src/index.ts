@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { Server } from "node:http";
 import { serve } from "@hono/node-server";
 import pino from "pino";
-import { parseConfig } from "./config.js";
+import { parseConfig, proposalLimitsFromConfig } from "./config.js";
 import { buildContext } from "./context.js";
 import { createInternalApp, createPublicApp } from "./infra/api/index.js";
 import { CandidateStore } from "./infra/candidate-store.js";
@@ -37,6 +37,7 @@ async function main() {
 	const candidateStore = new CandidateStore();
 
 	const publicApp = createPublicApp({
+		proposalLimits: proposalLimitsFromConfig(config),
 		db: ctx.db,
 		chainId: config.CHAIN_ID,
 		trampolineFactory: ctx.trampolineFactory,
