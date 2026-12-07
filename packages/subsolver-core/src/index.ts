@@ -24,6 +24,7 @@ export {
 } from "./proposal.js";
 export {
 	type CandidateOrder,
+	DEFAULT_SIGNIFICANT_NATIVE_TOKEN_WEI,
 	type ProviderRoute,
 	type QuoteResult,
 	quoteBatch,

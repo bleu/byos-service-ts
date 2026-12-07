@@ -372,6 +372,7 @@ export class BinanceSubsolver {
 					}
 				},
 				this.config.binanceQuoteConcurrency,
+				this.config.significantNativeTokenWei,
 			);
 		} finally {
 			for (const uid of uids) this.inFlight.delete(uid);

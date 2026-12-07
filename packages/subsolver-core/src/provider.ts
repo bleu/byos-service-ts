@@ -1,3 +1,5 @@
+export const DEFAULT_SIGNIFICANT_NATIVE_TOKEN_WEI = 10n ** 18n;
+
 type Address = `0x${string}`;
 type ContractInteraction = { target: Address; value: bigint; callData: `0x${string}` };
 
@@ -51,10 +53,13 @@ export async function streamQuotes(
 	orders: readonly CandidateOrder[],
 	onResult: (result: QuoteResult) => Promise<void>,
 	concurrency = 32,
+	significantNativeTokenWei = DEFAULT_SIGNIFICANT_NATIVE_TOKEN_WEI,
 ): Promise<void> {
 	if (!Number.isInteger(concurrency) || concurrency < 1) {
 		throw new Error("quote concurrency must be a positive integer");
 	}
+	if (significantNativeTokenWei < 0n)
+		throw new Error("Significant native-token threshold cannot be negative");
 	let cursor = 0;
 	const worker = async () => {
 		while (true) {
@@ -62,9 +67,10 @@ export async function streamQuotes(
 			if (!order) return;
 			let results: QuoteResult[];
 			try {
-				const routes = provider.quoteMany
-					? await provider.quoteMany(order)
-					: [await provider.quote(order)];
+				const routes =
+					provider.quoteMany && (order.nativeSellValue ?? 0n) > significantNativeTokenWei
+						? await provider.quoteMany(order)
+						: [await provider.quote(order)];
 				results = routes.some((route) => route !== null)
 					? routes
 							.filter((route): route is ProviderRoute => route !== null)
@@ -90,6 +96,7 @@ export async function quoteBatch(
 	provider: RouteProvider,
 	orders: readonly CandidateOrder[],
 	concurrency = 32,
+	significantNativeTokenWei = DEFAULT_SIGNIFICANT_NATIVE_TOKEN_WEI,
 ): Promise<QuoteResult[]> {
 	const results = new Map<CandidateOrder, QuoteResult[]>();
 	await streamQuotes(
@@ -101,6 +108,7 @@ export async function quoteBatch(
 			results.set(result.order, group);
 		},
 		concurrency,
+		significantNativeTokenWei,
 	);
 	return orders.flatMap((order) => results.get(order) ?? []);
 }

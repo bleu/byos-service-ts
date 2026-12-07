@@ -72,14 +72,14 @@ describe("alternative route quoting", () => {
 	});
 });
 
-describe("alternatives for every order value", () => {
+describe("native-value threshold from /solve", () => {
 	it.each([
-		{ amount: 999999n, price: "1000000000000000000000000000000", expected: 3 },
-		{ amount: 1000000n, price: "1000000000000000000000000000000", expected: 3 },
+		{ amount: 999999n, price: "1000000000000000000000000000000", expected: 1 },
+		{ amount: 1000000n, price: "1000000000000000000000000000000", expected: 1 },
 		{ amount: 1000001n, price: "1000000000000000000000000000000", expected: 3 },
-		{ amount: 10n ** 18n, price: "1000000000000000000", expected: 3 },
+		{ amount: 10n ** 18n, price: "1000000000000000000", expected: 1 },
 		{ amount: 10n ** 18n + 1n, price: "1000000000000000000", expected: 3 },
-		{ amount: 10n ** 20n, price: null, expected: 3 },
+		{ amount: 10n ** 20n, price: null, expected: 1 },
 	])(
 		"submits $expected routes for $amount sell atoms at reference price $price",
 		async ({ amount, price, expected }) => {
@@ -126,15 +126,15 @@ describe("alternatives for every order value", () => {
 		},
 	);
 
-	it("requests alternatives when discovery has no native sell value", async () => {
+	it("defaults to one route when discovery has no native sell value", async () => {
 		const route = { quoteBuyAmount: 2n, minBuyAmount: 1n, interactions: [] };
 		const quoteMany = vi.fn(async () => [route, route, route]);
 		expect(
 			await quoteBatch({ name: "test", quote: async () => route, quoteMany }, [
 				candidate("unpriced"),
 			]),
-		).toHaveLength(3);
-		expect(quoteMany).toHaveBeenCalledOnce();
+		).toHaveLength(1);
+		expect(quoteMany).not.toHaveBeenCalled();
 	});
 });
 
@@ -178,8 +178,35 @@ describe("simulation shortlist", () => {
 		}));
 		const results = await quoteBatch(
 			{ name: "test", quote: async () => null, quoteMany: async () => routes },
-			[candidate("unpriced")],
+			[{ ...candidate("priced"), nativeSellValue: 10n ** 18n + 1n }],
 		);
 		expect(results.map(({ route }) => route?.expectedBuyAmount)).toEqual([5n, 4n, 3n]);
 	});
+});
+
+describe("configurable significant native-token value", () => {
+	it.each([
+		{ threshold: 500n, value: 499n, expected: 1 },
+		{ threshold: 500n, value: 500n, expected: 1 },
+		{ threshold: 500n, value: 501n, expected: 3 },
+		{ threshold: 0n, value: 0n, expected: 1 },
+		{ threshold: 0n, value: 1n, expected: 3 },
+		{ threshold: 900719925474099312345n, value: 900719925474099312346n, expected: 3 },
+	])(
+		"requests $expected routes for $value wei with threshold $threshold",
+		async ({ threshold, value, expected }) => {
+			const route = { minBuyAmount: 1n, quoteBuyAmount: 1n, interactions: [] };
+			const quote = vi.fn(async () => route);
+			const quoteMany = vi.fn(async () => [route, route, route]);
+			expect(
+				await quoteBatch(
+					{ name: "test", quote, quoteMany },
+					[{ ...candidate("custom"), nativeSellValue: value }],
+					1,
+					threshold,
+				),
+			).toHaveLength(expected);
+			expect(quoteMany).toHaveBeenCalledTimes(expected === 3 ? 1 : 0);
+		},
+	);
 });

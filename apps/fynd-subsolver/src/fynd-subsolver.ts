@@ -242,6 +242,7 @@ export class FyndSubsolver {
 					}
 				},
 				this.config.fyndQuoteConcurrency,
+				this.config.significantNativeTokenWei,
 			);
 		} finally {
 			for (const uid of uids) this.inFlight.delete(uid);

@@ -16,7 +16,12 @@ their routes and can instead sign a stronger, enforceable minimum.
 
 ## Decision
 
-Request alternatives for all orders; remove the one-native-token threshold.
+Request alternatives only when the remaining sell value exceeds the configurable
+`SIGNIFICANT_NATIVE_TOKEN_WEI` threshold (default `10^18` wei). Equality, smaller
+values, and missing prices select a single route. The setting is parsed exactly
+as a nonnegative decimal `bigint` and applies to all discovery modes. Public
+orderbook auctions supply prices via `prices`; normalize that format alongside
+the driver's `tokens[].referencePrice`.
 Select at most three distinct executable alternatives by advertised buy-token
 output (after provider fees where available). Binance previously preferred short
 calldata. Fynd discovers up to three pool-disjoint alternatives; it does not claim
@@ -52,7 +57,8 @@ presignature overrides never enter a submission or persistent chain state.
 - All overlapping cycles share a four-simulation limit per process. Per-request
   transport timeouts bound RPC waits. Quote concurrency and BYOS request budgets
   continue to apply; simulation itself does not spend a BYOS request.
-- More vendor requests and local simulations increase latency and RPC load. Late
+- Local simulations increase latency and RPC load. Lowering the significance
+  threshold also increases vendor requests for alternatives. Late
   routes retain ADR-0023's behavior and can enter a subsequent auction.
 - The settlement presignature mapping uses a known contract layout, unlike
   token-specific balance and allowance storage. An on-chain regression test

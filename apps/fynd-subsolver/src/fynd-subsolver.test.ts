@@ -10,6 +10,7 @@ const factory = "0x0000000000000000000000000000000000000001" as const;
 const logger = pino({ level: "silent" });
 
 const config: Config = {
+	significantNativeTokenWei: 10n ** 18n,
 	solvePort: 3001,
 	discoveryUrl: "http://orderbook",
 	discoveryMethod: "orderbook",
@@ -208,7 +209,7 @@ describe("Fynd alternative submissions", () => {
 	});
 
 	it.each([0n, 10n ** 18n - 1n, 10n ** 18n, 10n ** 18n + 1n])(
-		"requests three routes regardless of native sell value %s",
+		"requests alternatives only above the configured native sell-value threshold %s",
 		async (nativeSellValue) => {
 			const route = { minBuyAmount: 110n, quoteBuyAmount: 110n, interactions: [] };
 			const quote = vi.fn(async () => route);
@@ -228,9 +229,15 @@ describe("Fynd alternative submissions", () => {
 			);
 			await solver.pollOnce(100n);
 
-			expect(submit).toHaveBeenCalledTimes(3);
-			expect(quoteMany).toHaveBeenCalledTimes(1);
-			expect(quote).toHaveBeenCalledTimes(0);
+			expect(submit).toHaveBeenCalledTimes(
+				nativeSellValue > config.significantNativeTokenWei ? 3 : 1,
+			);
+			expect(quoteMany).toHaveBeenCalledTimes(
+				nativeSellValue > config.significantNativeTokenWei ? 1 : 0,
+			);
+			expect(quote).toHaveBeenCalledTimes(
+				nativeSellValue > config.significantNativeTokenWei ? 0 : 1,
+			);
 		},
 	);
 
@@ -267,8 +274,8 @@ describe("Fynd simulated bids", () => {
 			.mockResolvedValueOnce(null)
 			.mockResolvedValueOnce({ ...route, minBuyAmount: 115n, quoteBuyAmount: 115n });
 		const solver = new FyndSubsolver(
-			config,
-			{ solvableOrders: async () => [order(1)] },
+			{ ...config, significantNativeTokenWei: 1n },
+			{ solvableOrders: async () => [{ ...order(1), nativeSellValue: 2n }] },
 			{ proposals: async () => [], isTerminal: () => false, submit } as unknown as ByosClient,
 			{ ready: async () => true, quoteMany: async () => [route, route] } as unknown as FyndProvider,
 			byosDomain(56, factory),

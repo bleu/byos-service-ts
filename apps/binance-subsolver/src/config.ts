@@ -1,10 +1,18 @@
-import { DEFAULT_CORRELATED_SLIPPAGE_BPS } from "@byos/subsolver-core";
+import {
+	DEFAULT_CORRELATED_SLIPPAGE_BPS,
+	DEFAULT_SIGNIFICANT_NATIVE_TOKEN_WEI,
+} from "@byos/subsolver-core";
 import { type Address, isAddress, zeroAddress } from "viem";
 import { z } from "zod";
 
 const addressSchema = z.string().refine(isAddress, { message: "must be a valid address" });
 
 const envSchema = z.object({
+	SIGNIFICANT_NATIVE_TOKEN_WEI: z
+		.string()
+		.regex(/^\d+$/, "Must be a nonnegative decimal wei amount")
+		.default(DEFAULT_SIGNIFICANT_NATIVE_TOKEN_WEI.toString())
+		.transform(BigInt),
 	DISCOVERY_URL: z.string().optional(),
 	DISCOVERY_METHOD: z.enum(["orderbook", "aws", "solve"]),
 	BYOS_URL: z.string(),
@@ -45,6 +53,7 @@ const envSchema = z.object({
 });
 
 interface BaseConfig {
+	significantNativeTokenWei: bigint;
 	solvePort: number;
 	discoveryUrl: string;
 	byosUrl: string;
@@ -93,6 +102,7 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
 		throw new Error("WEIROLL_CONTRACT is required when SHOULD_SWEEP_BUY_TOKENS=true (the default)");
 	}
 	const base = {
+		significantNativeTokenWei: result.data.SIGNIFICANT_NATIVE_TOKEN_WEI,
 		solvePort: result.data.SOLVE_PORT,
 		discoveryUrl: result.data.DISCOVERY_URL ?? "",
 		byosUrl: result.data.BYOS_URL,

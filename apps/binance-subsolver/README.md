@@ -50,9 +50,17 @@ guarantee parity or available liquidity; tighter slippage can reduce successful 
 
 ## Alternative routes
 
-For every order, the sub-solver builds SWAP-mode quotes independently and
+`SIGNIFICANT_NATIVE_TOKEN_WEI` is a nonnegative decimal integer in native wei,
+parsed as `bigint`. It defaults to `1000000000000000000` (1 BNB on BNB Chain).
+Only orders whose remaining sell value is **strictly greater** request up to
+three routes. At or below the threshold, or when the sell-token price is missing,
+request and simulate one route. A value of `0` enables alternatives for every
+order with a positive known native sell value. The gate applies to `solve`, `aws`,
+and `orderbook` discovery; the latter also reads the public auction's `prices` map.
+
+For significant orders, the sub-solver builds SWAP-mode quotes independently and
 selects up to three distinct viable routes by highest advertised buy-token
-output. Order value no longer gates alternatives. Routes below the order's
+output. Routes below the order's
 limit are excluded, and a failed build does not discard other alternatives.
 Each shortlisted route is simulated locally before its final proposal is signed.
 Failed simulations are skipped. Each submission uses its own nonce and budget slot.

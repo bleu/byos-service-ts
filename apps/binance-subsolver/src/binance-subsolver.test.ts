@@ -16,6 +16,7 @@ const trampolineAddress = "0x0000000000000000000000000000000000000005" as const;
 const logger = pino({ level: "silent" });
 
 const config: Config = {
+	significantNativeTokenWei: 10n ** 18n,
 	shouldSweepBuyTokens: false,
 	solvePort: 3001,
 	discoveryMethod: "orderbook",
@@ -229,6 +230,7 @@ describe("Binance route alternatives", () => {
 			rateLimited?: boolean;
 			budget?: RequestBudget;
 			nativeSellValue?: bigint;
+			significantNativeTokenWei?: bigint;
 			bidRoute?: RouteBidder;
 			sweep?: BuyTokenSweep;
 		} = {},
@@ -277,7 +279,13 @@ describe("Binance route alternatives", () => {
 			return submissionCount;
 		});
 		const solver = new BinanceSubsolver(
-			{ ...config, shouldSweepBuyTokens: !!options.sweep, weirollContract: options.sweep?.router },
+			{
+				...config,
+				significantNativeTokenWei:
+					options.significantNativeTokenWei ?? config.significantNativeTokenWei,
+				shouldSweepBuyTokens: !!options.sweep,
+				weirollContract: options.sweep?.router,
+			},
 			{
 				solvableOrders: async () => [
 					{ ...order(1), nativeSellValue: options.nativeSellValue ?? 10n ** 18n + 1n },
@@ -312,6 +320,12 @@ describe("Binance route alternatives", () => {
 		expect(submit).toHaveBeenCalledTimes(2);
 		for (const [proposal] of submit.mock.calls)
 			expect(proposal).toMatchObject({ minBuyAmount: 115n, quoteBuyAmount: 115n });
+	});
+
+	it("passes its configured significance threshold into route selection", async () => {
+		const { solver, submit } = setup({ nativeSellValue: 2n, significantNativeTokenWei: 1n });
+		await solver.pollOnce(100n);
+		expect(submit).toHaveBeenCalledTimes(3);
 	});
 
 	it("preserves the fixed minimum transfer when sweeping is disabled", async () => {
@@ -379,14 +393,12 @@ describe("Binance route alternatives", () => {
 	});
 
 	it.each([0n, 10n ** 18n - 1n, 10n ** 18n])(
-		"submits three highest-output routes for native sell value %s",
+		"submits one highest-output route at or below the native sell-value threshold %s",
 		async (nativeSellValue) => {
 			const { solver, submit } = setup({ nativeSellValue });
 			await solver.pollOnce(100n);
 			expect(submit.mock.calls.map(([proposal]) => proposal.interactions[1]?.callData)).toEqual([
 				"0x11111111",
-				"0x11",
-				"0x2222",
 			]);
 		},
 	);

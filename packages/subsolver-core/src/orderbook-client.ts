@@ -42,6 +42,7 @@ interface AuctionOrderDto {
 }
 
 export interface AuctionDto {
+	prices?: Record<string, string>;
 	orders: AuctionOrderDto[];
 	tokens?: Record<string, { referencePrice?: string | null }>;
 }
@@ -58,11 +59,11 @@ export function toOrderbookOrders(auction: AuctionDto): OrderbookOrder[] {
 		.map((order) => {
 			const nativeBuyValue = nativeValue(
 				BigInt(order.buyAmount),
-				auction.tokens?.[order.buyToken]?.referencePrice,
+				auction.tokens?.[order.buyToken]?.referencePrice ?? auction.prices?.[order.buyToken],
 			);
 			const nativeSellValue = nativeValue(
 				BigInt(order.sellAmount),
-				auction.tokens?.[order.sellToken]?.referencePrice,
+				auction.tokens?.[order.sellToken]?.referencePrice ?? auction.prices?.[order.sellToken],
 			);
 			return {
 				uid: order.uid as Hex,
