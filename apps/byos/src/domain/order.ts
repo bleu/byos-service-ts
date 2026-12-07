@@ -27,11 +27,17 @@ export interface OrderRecord {
 	hasSettlementWrappers?: boolean;
 }
 
+/** Same token address, irrespective of address casing. */
+export function isSameAssetOrder(order: { sellToken: string; buyToken: string }): boolean {
+	return order.sellToken.toLowerCase() === order.buyToken.toLowerCase();
+}
+
 /**
  * Validates the proposal against the order's envelope constraints.
  * Returns null if the proposal passes, or a RejectionReason if it fails.
  */
 export function checkEnvelope(record: OrderRecord, proposal: Proposal): RejectionReason | null {
+	if (isSameAssetOrder(record.order)) return "NoSameAssetOrders";
 	if (record.hasSettlementWrappers || !record.erc20Balances) {
 		return "UnsupportedOrder";
 	}

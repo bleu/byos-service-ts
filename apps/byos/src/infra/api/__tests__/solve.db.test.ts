@@ -341,3 +341,17 @@ describe("/solve pricing uses simulated sell-order delivery", () => {
 		expect(prices[SELL_TOKEN]).toBe("1000000");
 	});
 });
+
+describe("/solve same-asset order policy", () => {
+	it.each(["sell", "buy"])("skips cached candidates for same-asset %s orders", async (kind) => {
+		const candidateStore = new CandidateStore();
+		candidateStore.add(sampleCandidate({ buyToken: SELL_TOKEN as Address }));
+		const auction = buildAuction();
+		Object.assign(auction.orders[0]!, {
+			buyToken: SELL_TOKEN.toUpperCase().replace("0X", "0x"),
+			kind,
+		});
+		const json = await postSolve(createSolveApp(candidateStore), auction);
+		expect(json.solutions).toEqual([]);
+	});
+});

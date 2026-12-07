@@ -6,6 +6,7 @@ import type { Db } from "../../db/index.js";
 import type { AuditEvent } from "../../domain/audit.js";
 import { perProposalCL } from "../../domain/collateral.js";
 import { gasCutSize } from "../../domain/gas-cut.js";
+import { isSameAssetOrder } from "../../domain/order.js";
 import { buyAmountForPricing } from "../../domain/proposal.js";
 import {
 	effectiveGas,
@@ -189,6 +190,8 @@ export function createSolveRoute(config: SolveConfig) {
 		const selectedOrderUids = new Set<string>();
 
 		for (const order of auction.orders) {
+			// Also exclude cached candidates validated before this policy was deployed.
+			if (isSameAssetOrder(order)) continue;
 			// Guard cached candidates too: general Atomic Bundles are not supported yet.
 			if (order.wrappers?.length) continue;
 			const candidates =

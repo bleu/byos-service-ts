@@ -1716,3 +1716,23 @@ describe("Trampoline deployment finality", () => {
 		expect(node.codeCalls).toEqual([{ address: TRAMPOLINE, blockTag: "finalized" }]);
 	});
 });
+
+describe("SimulationValidator same-asset orders", () => {
+	it.each([OrderKind.SELL, OrderKind.BUY])(
+		"rejects %s orders before price checks and simulation",
+		async (kind) => {
+			const proposal = submittedProposal();
+			const buyToken = proposal.sellToken.toLowerCase() as Address;
+			const record = sampleRecord(sampleOrder({ sellToken: proposal.sellToken, buyToken, kind }));
+			setupAuctionState(record, new Map());
+			const node = fakeNode();
+			expect(await validatorAt(node).validate({ ...proposal, buyToken })).toEqual({
+				kind: "reject",
+				reason: "NoSameAssetOrders",
+			});
+			expect(node.counts).toEqual({ addressOf: 0, simulateV1: 0 });
+			expect(node.traceCalls).toEqual([]);
+			expect(node.estimateCalls).toEqual([]);
+		},
+	);
+});

@@ -343,3 +343,22 @@ describe("checkProposalSlippage", () => {
 		expect(result).toBe("ProposedSlippageOutrange");
 	});
 });
+
+describe("same-asset order rejection", () => {
+	it.each([OrderKind.SELL, OrderKind.BUY])(
+		"rejects %s orders for full and partial fills, regardless of casing",
+		(kind) => {
+			for (const partiallyFillable of [false, true]) {
+				for (const buyToken of [
+					sampleOrder().sellToken,
+					sampleOrder().sellToken.toLowerCase() as `0x${string}`,
+				]) {
+					const order = { ...sampleOrder(), kind, partiallyFillable, buyToken };
+					expect(checkEnvelope(sampleRecord({ order }), matchingProposal({ buyToken }))).toBe(
+						"NoSameAssetOrders",
+					);
+				}
+			}
+		},
+	);
+});

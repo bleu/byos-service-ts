@@ -87,3 +87,18 @@ The path is: receive auction, indexed DB read (~1ms), pre-filter (microseconds),
 - **The gas cut recovers gas approximately, not exactly.** The gap is accepted and monitored.
 - **Buffer debit after settlement.** After a successful settlement, the penalty job computes the gap between `quoteBuyAmount` and the delivered amount. It converts this gap to ETH with the auction reference price. The job debits the sub-solver's escrow for the ETH-equivalent gap.
 - **Proposal freshness gap.** With 3–5 block simulation intervals, proposals can be up to ~60s stale. The driver's re-simulation catches this, but with pick-one there is no fallback.
+
+
+### Why same-asset orders are rejected
+
+BYOS's solution price map is keyed by token address. A single-order bid with the
+same sell and buy token cannot represent independent sell-side and buy-side
+clearing prices in that map. Reject these orders with `NoSameAssetOrders` during
+envelope validation, before price requirements or simulation, and skip them in
+`/solve` even if a candidate was cached before the restriction was deployed.
+Address comparison is case-insensitive and includes same-asset hook orders.
+
+This narrows the shared specification's current same-token hook-order support
+(`design-document.md#order-flow`); that specification needs alignment with this
+service policy. This decision does not change what the Trampoline contract can
+execute. Different addresses are not classified as the same asset here.
