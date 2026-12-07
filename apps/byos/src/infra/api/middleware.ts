@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import type { Context, MiddlewareHandler } from "hono";
 import type { Logger } from "pino";
@@ -168,12 +169,25 @@ function exposedOriginWarner(logger?: Logger): (c: Context) => void {
 		const now = Date.now();
 		if (now - last < EXPOSED_ORIGIN_WARN_INTERVAL_MS) return;
 		last = now;
-		logger?.warn({ path: c.req.path }, "CF-Connecting-IP absent — origin lockdown may be broken");
+		logger?.warn(
+			{ path: c.req.path },
+			"CF-Connecting-IP absent or invalid — origin lockdown may be broken",
+		);
 	};
 }
 
+/** Only IP literals can become limiter identities. URL canonicalizes IPv6
+ * compression, case and embedded IPv4 notation after strict validation. */
+function normalizeIp(value: string | undefined): string | null {
+	if (!value || value.length > 45 || value.includes("%")) return null;
+	const family = isIP(value);
+	if (family === 4) return value;
+	if (family === 6) return new URL(`http://[${value}]/`).hostname.slice(1, -1);
+	return null;
+}
+
 function clientIp(c: Context, warnExposedOrigin: (c: Context) => void): string {
-	const forwarded = c.req.header("CF-Connecting-IP");
+	const forwarded = normalizeIp(c.req.header("CF-Connecting-IP"));
 	if (forwarded) return forwarded;
 
 	// In a correct deployment the origin is unreachable except through
@@ -182,7 +196,7 @@ function clientIp(c: Context, warnExposedOrigin: (c: Context) => void): string {
 	warnExposedOrigin(c);
 
 	try {
-		return getConnInfo(c).remote.address ?? "unknown";
+		return normalizeIp(getConnInfo(c).remote.address) ?? "unknown";
 	} catch {
 		return "unknown";
 	}
