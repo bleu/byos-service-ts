@@ -61,25 +61,25 @@ describe("alternative route quoting", () => {
 			2,
 		);
 		expect(results.map(({ order, route }) => [order.uid, route?.quoteBuyAmount])).toEqual([
-			["first", 2n],
 			["first", 3n],
+			["first", 2n],
 			["empty", undefined],
 			["error", undefined],
-			["last", 2n],
 			["last", 3n],
+			["last", 2n],
 		]);
 		expect(results[3]?.error).toBeInstanceOf(Error);
 	});
 });
 
-describe("native-value threshold from /solve", () => {
+describe("alternatives for every order value", () => {
 	it.each([
-		{ amount: 999999n, price: "1000000000000000000000000000000", expected: 1 },
-		{ amount: 1000000n, price: "1000000000000000000000000000000", expected: 1 },
+		{ amount: 999999n, price: "1000000000000000000000000000000", expected: 3 },
+		{ amount: 1000000n, price: "1000000000000000000000000000000", expected: 3 },
 		{ amount: 1000001n, price: "1000000000000000000000000000000", expected: 3 },
-		{ amount: 10n ** 18n, price: "1000000000000000000", expected: 1 },
+		{ amount: 10n ** 18n, price: "1000000000000000000", expected: 3 },
 		{ amount: 10n ** 18n + 1n, price: "1000000000000000000", expected: 3 },
-		{ amount: 10n ** 20n, price: null, expected: 1 },
+		{ amount: 10n ** 20n, price: null, expected: 3 },
 	])(
 		"submits $expected routes for $amount sell atoms at reference price $price",
 		async ({ amount, price, expected }) => {
@@ -126,15 +126,15 @@ describe("native-value threshold from /solve", () => {
 		},
 	);
 
-	it("defaults to one route when discovery has no native sell value", async () => {
+	it("requests alternatives when discovery has no native sell value", async () => {
 		const route = { quoteBuyAmount: 2n, minBuyAmount: 1n, interactions: [] };
 		const quoteMany = vi.fn(async () => [route, route, route]);
 		expect(
 			await quoteBatch({ name: "test", quote: async () => route, quoteMany }, [
 				candidate("unpriced"),
 			]),
-		).toHaveLength(1);
-		expect(quoteMany).not.toHaveBeenCalled();
+		).toHaveLength(3);
+		expect(quoteMany).toHaveBeenCalledOnce();
 	});
 });
 
@@ -165,5 +165,21 @@ describe("streamQuotes", () => {
 		release();
 		await done;
 		expect(seen).toEqual(["0x01", "0x02"]);
+	});
+});
+
+describe("simulation shortlist", () => {
+	it("keeps only the three greatest advertised outputs rather than the largest floors", async () => {
+		const routes = [1n, 5n, 2n, 4n, 3n].map((output) => ({
+			expectedBuyAmount: output,
+			quoteBuyAmount: 100n - output,
+			minBuyAmount: 100n - output,
+			interactions: [],
+		}));
+		const results = await quoteBatch(
+			{ name: "test", quote: async () => null, quoteMany: async () => routes },
+			[candidate("unpriced")],
+		);
+		expect(results.map(({ route }) => route?.expectedBuyAmount)).toEqual([5n, 4n, 3n]);
 	});
 });

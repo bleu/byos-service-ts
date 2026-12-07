@@ -4,6 +4,7 @@ import {
 	AwsOrderbookClient,
 	ByosClient,
 	createHealthApp,
+	createRouteBidder,
 	createSolveApp,
 	FyndConfigurationError,
 	FyndProvider,
@@ -43,7 +44,7 @@ async function main() {
 		level: config.logLevel,
 		...(config.jsonLogs ? {} : { transport: { target: "pino-pretty" } }),
 	});
-	const transport = http(config.rpcUrl);
+	const transport = http(config.rpcUrl, { timeout: 10_000, retryCount: 0 });
 	const publicClient = createPublicClient({ transport });
 	const account = privateKeyToAccount(config.privateKey);
 	const trampoline = await publicClient.readContract({
@@ -86,6 +87,16 @@ async function main() {
 		closeToExecutionTopN: config.closeToExecutionTopN,
 	});
 
+	const bidRoute = await createRouteBidder({
+		client: publicClient,
+		chainId: config.chainId,
+		settlement: config.gpv2Settlement,
+		trampoline: trampoline as Address,
+		factory: config.trampolineFactory,
+		domain,
+		signFn,
+		logger,
+	});
 	const subsolver = new FyndSubsolver(
 		config,
 		orderbook,
@@ -96,6 +107,7 @@ async function main() {
 		logger,
 		new RequestBudget(config.byosRequestsPerMinute, config.byosReadReserve),
 		orderFilter,
+		bidRoute,
 	);
 	await subsolver.synchronize(BigInt(Math.floor(Date.now() / 1000)));
 	if (config.discoveryMethod === "solve" && solveClient) {

@@ -9,6 +9,7 @@ import {
 	type ProviderRoute,
 	prioritizeCandidates,
 	type RequestBudget,
+	type RouteBidder,
 	type RouteProvider,
 	randomNonce,
 	selectSlippageBps,
@@ -82,7 +83,11 @@ class BinanceProvider implements RouteProvider {
 			})),
 		);
 		const pairs = built.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
-		pairs.sort((a, b) => a.swapTx.data.length - b.swapTx.data.length);
+		pairs.sort((a, b) => {
+			const left = BigInt(a.quote.toTokenAmount);
+			const right = BigInt(b.quote.toTokenAmount);
+			return left === right ? 0 : left > right ? -1 : 1;
+		});
 		const routes: ProviderRoute[] = [];
 		const seen = new Set<string>();
 		for (const { quote, swapTx } of pairs) {
@@ -135,6 +140,7 @@ class BinanceProvider implements RouteProvider {
 			}
 
 			routes.push({
+				expectedBuyAmount: BigInt(quote.toTokenAmount),
 				quoteBuyAmount: minBuyAmount,
 				minBuyAmount,
 				interactions,
@@ -167,6 +173,7 @@ export class BinanceSubsolver {
 		private readonly logger: pino.Logger,
 		private readonly budget: RequestBudget,
 		private readonly orderFilter: OrderFilter,
+		private readonly bidRoute: RouteBidder,
 		buyTokenSweep?: BuyTokenSweep,
 	) {
 		if (config.shouldSweepBuyTokens && !buyTokenSweep) {
@@ -301,20 +308,31 @@ export class BinanceSubsolver {
 						"Binance route found",
 					);
 					if (stopped || Date.now() < this.retryAtMs) return;
+					const validUntil =
+						BigInt(Math.floor(Date.now() / 1000)) + BigInt(this.config.proposalTtlSeconds);
+					const bid = await this.bidRoute(
+						{
+							...order,
+							sellAmount: result.order.remainingSell,
+							buyAmount: result.order.scaledLimitBuy,
+						},
+						result.route,
+						validUntil,
+					);
+					if (!bid || stopped || Date.now() < this.retryAtMs) return;
 					if (!this.budget.consumeSubmission()) {
 						stopped = true;
 						this.logger.info("BYOS submission budget reserved for proposal state reads");
 						return;
 					}
 					try {
-						const validUntil = now + BigInt(this.config.proposalTtlSeconds);
 						const proposal = await buildProposalFromRoute(
 							{
 								...order,
 								sellAmount: result.order.remainingSell,
 								buyAmount: result.order.scaledLimitBuy,
 							},
-							result.route,
+							bid,
 							validUntil,
 							randomNonce(),
 							this.domain,

@@ -16,6 +16,8 @@ export interface CandidateOrder {
 /** A route a provider has quoted but not yet signed or submitted. */
 export interface ProviderRoute {
 	quoteBuyAmount: bigint;
+	/** Advertised output before slippage, used only to shortlist routes. */
+	expectedBuyAmount?: bigint;
 	minBuyAmount: bigint;
 	interactions: ContractInteraction[];
 }
@@ -60,12 +62,20 @@ export async function streamQuotes(
 			if (!order) return;
 			let results: QuoteResult[];
 			try {
-				const routes =
-					provider.quoteMany && (order.nativeSellValue ?? 0n) > 10n ** 18n
-						? await provider.quoteMany(order)
-						: [await provider.quote(order)];
-				results =
-					routes.length > 0 ? routes.map((route) => ({ order, route })) : [{ order, route: null }];
+				const routes = provider.quoteMany
+					? await provider.quoteMany(order)
+					: [await provider.quote(order)];
+				results = routes.some((route) => route !== null)
+					? routes
+							.filter((route): route is ProviderRoute => route !== null)
+							.sort((a, b) => {
+								const left = a.expectedBuyAmount ?? a.quoteBuyAmount;
+								const right = b.expectedBuyAmount ?? b.quoteBuyAmount;
+								return left === right ? 0 : left > right ? -1 : 1;
+							})
+							.slice(0, 3)
+							.map((route) => ({ order, route }))
+					: [{ order, route: null }];
 			} catch (error) {
 				results = [{ order, route: null, error }];
 			}

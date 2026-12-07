@@ -70,6 +70,7 @@ function subsolver(
 		logger,
 		new RequestBudget(),
 		new OrderFilter({ closeToExecutionTopN: 20 }),
+		async (_order, route) => route,
 	);
 }
 
@@ -170,12 +171,13 @@ describe("Fynd alternative submissions", () => {
 			logger,
 			new RequestBudget(),
 			new OrderFilter({ closeToExecutionTopN: 20 }),
+			async (_order, route) => route,
 		);
 		await solver.pollOnce(100n);
 		expect(submit.mock.calls.map(([proposal]) => proposal.quoteBuyAmount)).toEqual([
-			110n,
-			120n,
 			130n,
+			120n,
+			110n,
 		]);
 		expect(new Set(submit.mock.calls.map(([proposal]) => proposal.nonce)).size).toBe(3);
 		await solver.pollOnce(101n);
@@ -198,6 +200,7 @@ describe("Fynd alternative submissions", () => {
 			logger,
 			new RequestBudget(),
 			new OrderFilter({ closeToExecutionTopN: 20 }),
+			async (_order, route) => route,
 		);
 		await solver.pollOnce(100n);
 		await solver.pollOnce(101n);
@@ -205,7 +208,7 @@ describe("Fynd alternative submissions", () => {
 	});
 
 	it.each([0n, 10n ** 18n - 1n, 10n ** 18n, 10n ** 18n + 1n])(
-		"uses the native sell-value threshold %s for single or triple submissions",
+		"requests three routes regardless of native sell value %s",
 		async (nativeSellValue) => {
 			const route = { minBuyAmount: 110n, quoteBuyAmount: 110n, interactions: [] };
 			const quote = vi.fn(async () => route);
@@ -221,12 +224,13 @@ describe("Fynd alternative submissions", () => {
 				logger,
 				new RequestBudget(),
 				new OrderFilter({ closeToExecutionTopN: 20 }),
+				async (_order, route) => route,
 			);
 			await solver.pollOnce(100n);
-			const large = nativeSellValue > 10n ** 18n;
-			expect(submit).toHaveBeenCalledTimes(large ? 3 : 1);
-			expect(quoteMany).toHaveBeenCalledTimes(large ? 1 : 0);
-			expect(quote).toHaveBeenCalledTimes(large ? 0 : 1);
+
+			expect(submit).toHaveBeenCalledTimes(3);
+			expect(quoteMany).toHaveBeenCalledTimes(1);
+			expect(quote).toHaveBeenCalledTimes(0);
 		},
 	);
 
@@ -246,8 +250,46 @@ describe("Fynd alternative submissions", () => {
 			logger,
 			new RequestBudget(4, 1),
 			new OrderFilter({ closeToExecutionTopN: 20 }),
+			async (_order, route) => route,
 		);
 		await solver.pollOnce(100n);
 		expect(submit).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe("Fynd simulated bids", () => {
+	it("skips a failed local simulation and signs the stronger equal floor and quote for its sibling", async () => {
+		const route = { minBuyAmount: 110n, quoteBuyAmount: 110n, interactions: [] };
+		const submit = vi.fn<ByosClient["submit"]>(async () => 1);
+		const sign = vi.fn(async (_params: unknown) => "0x" as const);
+		const bid = vi
+			.fn()
+			.mockResolvedValueOnce(null)
+			.mockResolvedValueOnce({ ...route, minBuyAmount: 115n, quoteBuyAmount: 115n });
+		const solver = new FyndSubsolver(
+			config,
+			{ solvableOrders: async () => [order(1)] },
+			{ proposals: async () => [], isTerminal: () => false, submit } as unknown as ByosClient,
+			{ ready: async () => true, quoteMany: async () => [route, route] } as unknown as FyndProvider,
+			byosDomain(56, factory),
+			sign,
+			logger,
+			new RequestBudget(),
+			new OrderFilter({ closeToExecutionTopN: 20 }),
+			bid,
+		);
+		await solver.pollOnce(100n);
+		expect(bid).toHaveBeenCalledTimes(2);
+		expect(submit).toHaveBeenCalledOnce();
+		expect(submit.mock.calls[0]![0]).toMatchObject({
+			minBuyAmount: 115n,
+			quoteBuyAmount: 115n,
+			interactions: [],
+		});
+		expect(sign).toHaveBeenCalledWith(
+			expect.objectContaining({
+				message: expect.objectContaining({ minBuyAmount: 115n, quoteBuyAmount: 115n }),
+			}),
+		);
 	});
 });

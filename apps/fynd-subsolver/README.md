@@ -17,10 +17,10 @@ warm-up, validates its chain and router once, and checks `/v1/health` before
 requesting quotes.
 
 `FYND_SLIPPAGE_BPS` (default `50`, or 0.5%) is passed to Fynd when
-encoding the swap. Both proposal amounts, `quoteBuyAmount` and
-`minBuyAmount`, use Fynd's returned `feeBreakdown.minAmountReceived`,
-matching the Binance sub-solver. Slippage can change that guaranteed output,
-but the two proposal amounts always remain equal.
+encoding the swap. Fynd's returned `feeBreakdown.minAmountReceived` is the initial quote. After local
+simulation, both signed proposal amounts use the midpoint between that quote
+and observed delivery when delivery is higher (rounded down to token atoms).
+`minBuyAmount` and `quoteBuyAmount` always remain equal.
 
 ## Correlated-asset slippage
 
@@ -42,16 +42,10 @@ guarantee parity or available liquidity; tighter slippage can reduce successful 
 
 ## Alternative routes
 
-Multiple alternatives are enabled only when the remaining sell amount is worth
-**strictly more than one native token**. The shared pipeline uses
-`nativeSellValue = sellAmount * sellToken.referencePrice / 10^18` (native wei),
-calculated from the `/solve` token reference prices, and compares it with
-`10^18`. An order at or below the threshold, or with no reference price, sends
-one route. The threshold uses the remaining auction sell amount, not the
-original full amount of a partially filled order. Other discovery modes use
-their available native valuation and default to one route when it is missing.
+Alternatives are requested for every order, regardless of native-token value or
+available reference prices.
 
-Fynd returns one best route per request. Above the native-value threshold, the
+Fynd returns one best route per request. The
 sub-solver makes up to three requests: the first is unrestricted, and subsequent
 requests exclude all pools used by earlier responses. It submits up to three distinct viable
 routes; this is a bounded search for pool-disjoint alternatives, not a guarantee
@@ -69,3 +63,21 @@ a failed alternative does not discard its siblings. Posting a new proposal does
 not cancel old alternatives. Withdraw an individual candidate with a signed
 `DELETE /proposal/{id}`. The local order map tracks only the refresh cooldown;
 HTTP 429 stops further submissions until the retry window.
+
+## Local bid simulation
+
+Up to three routes are ranked by advertised output after provider fees and
+simulated before signing their final proposals. Failed simulations are skipped.
+The shared simulator runs at most four requests concurrently across overlapping
+cycles, uses a dummy submitter, and temporarily authorizes a synthetic presigned
+trade owned by the user. Only authenticator, Escrow role, and settlement
+presignature state are overridden. Token balances and VaultRelayer approvals
+are real and must be sufficient. The user's signature is not needed.
+
+Hooks are preserved when supplied by discovery. Flash-loan and opaque wrapped
+orders are skipped because their outer execution is not modeled. This measures
+route delivery; BYOS independently checks the real order, authorization, and final
+signed floor. Delivery below the raised floor reverts at settlement time.
+The RPC must support `eth_simulateV1` with state overrides or the existing
+`eth_estimateGas` / `debug_traceCall` fallback. BNB simulations pin the latest
+block and use its timestamp plus one second.
