@@ -3,6 +3,7 @@ import {
 	createProposalRequestSchema,
 	type Eip1271Verifier,
 	hashProposalData,
+	type RejectionReason,
 	recoverCanceller,
 	recoverProposer,
 	recoverReader,
@@ -84,6 +85,19 @@ function candidateForResponse(candidate: Candidate) {
 		statusChangedAt: candidate.createdAt,
 	};
 }
+
+/** Rejections that do not need route payloads for simulation diagnostics. */
+const EARLY_REJECTION_REASONS = new Set<RejectionReason>([
+	"InsufficientEscrow",
+	"UnsupportedOrder",
+	"AmountMismatch",
+	"TokenMismatch",
+	"OrderNotFound",
+	"NativePriceUnavailable",
+	"ProposedSlippageOutrange",
+	"TrampolineNotFinalized",
+	"AuctionClosed",
+]);
 
 export function createPublicRoutes(config: RoutesConfig) {
 	const app = new Hono();
@@ -306,7 +320,7 @@ export function createPublicRoutes(config: RoutesConfig) {
 			await store.writeToLog(
 				config.db,
 				id,
-				{ ...proposalForValidation, settlementPenaltyCap: null },
+				{ ...proposalForValidation, interactions: [], settlementPenaltyCap: null },
 				"rejected",
 				"AuctionClosed",
 				null,
@@ -320,7 +334,11 @@ export function createPublicRoutes(config: RoutesConfig) {
 			await store.writeToLog(
 				config.db,
 				id,
-				{ ...proposalForValidation, settlementPenaltyCap: null },
+				{
+					...proposalForValidation,
+					interactions: EARLY_REJECTION_REASONS.has(reason) ? [] : parsed.interactions,
+					settlementPenaltyCap: null,
+				},
 				"rejected",
 				reason,
 				null,

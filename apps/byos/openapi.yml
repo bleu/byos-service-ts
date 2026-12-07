@@ -192,6 +192,10 @@ paths:
         all post-validation fields (`gasUsed`, `trampoline`,
         `simulationFailureParams`, `settlementTxHash`, etc.).
 
+        Archived proposals rejected before simulation retain their metadata,
+        with `interactions: []` and `simulationFailureParams: null`. Invalid
+        signatures are rejected before persistence and create no archive row.
+
         **Note**: `interactions`, `nonce`, and `signature` are now included.
         Earlier versions of this API did not echo them back.
 
