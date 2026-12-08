@@ -239,6 +239,8 @@ export class FyndProvider implements RouteProvider {
 		}
 		return {
 			// Commit to the guaranteed output, matching the Binance provider.
+			expectedBuyAmount:
+				quote.amountOut - quote.feeBreakdown.routerFee - quote.feeBreakdown.clientFee,
 			quoteBuyAmount: quote.feeBreakdown.minAmountReceived,
 			minBuyAmount: quote.feeBreakdown.minAmountReceived,
 			interactions: [

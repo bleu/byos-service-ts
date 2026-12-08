@@ -6,7 +6,7 @@ import { decodeErrorResult, decodeEventLog, numberToHex, parseAbi } from "viem";
 import { bsc } from "viem/chains";
 import { availableCollateral, penaltyCap, perProposalCL } from "../../domain/collateral.js";
 import { checkEnvelope, checkProposalSlippage } from "../../domain/order.js";
-import { buyAmountForPricing, type Proposal } from "../../domain/proposal.js";
+import { effectiveBuyAmount, type Proposal } from "../../domain/proposal.js";
 import {
 	type Candidate,
 	ESCROW_GAS_ESTIMATION,
@@ -243,7 +243,7 @@ export class SimulationValidator implements ValidateProposal {
 			orderSell: record.order.sellAmount,
 			orderBuy: record.order.buyAmount,
 			proposalSell: proposal.sellAmount,
-			proposalBuy: buyAmountForPricing(proposal, isSellOrder),
+			proposalBuy: effectiveBuyAmount(proposal),
 			isSellOrder,
 			gasCost,
 		};
@@ -282,6 +282,12 @@ export class SimulationValidator implements ValidateProposal {
 			return { kind: "reject", reason: "OrderNotFound" };
 		}
 
+		// Step 2: Check envelope validity
+		const envelopeReason = checkEnvelope(record, proposal, this.publicClient.chain?.id);
+		if (envelopeReason) {
+			return { kind: "reject", reason: envelopeReason };
+		}
+
 		const sellTokenRefPrice = auctionState.prices.get(proposal.sellToken.toLowerCase());
 		if (!sellTokenRefPrice || sellTokenRefPrice <= 0n) {
 			return { kind: "reject", reason: "NativePriceUnavailable" };
@@ -304,12 +310,6 @@ export class SimulationValidator implements ValidateProposal {
 		);
 		const surplusPrice = auctionState.prices.get(surplusTkn.toLowerCase());
 		if (!surplusPrice) return { kind: "reject", reason: "NativePriceUnavailable" };
-
-		// Step 2: Check envelope validity
-		const envelopeReason = checkEnvelope(record, proposal);
-		if (envelopeReason) {
-			return { kind: "reject", reason: envelopeReason };
-		}
 
 		// Step 3: Gap check — reject if min/quote spread exceeds configured limits
 		const slippageReason = checkProposalSlippage(
@@ -665,7 +665,7 @@ export class SimulationValidator implements ValidateProposal {
 		}
 
 		// Step 10: Profitability gate (first validation only).
-		// buyAmountForPricing() inside profitability() uses simulationBuyAmount
+		// effectiveBuyAmount() inside profitability() uses simulationBuyAmount
 		// once it is set on the proposal — we attach it here temporarily.
 		const proposalWithSim: Proposal = { ...proposal, simulationBuyAmount };
 		if (proposal.status === "submitted") {

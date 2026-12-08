@@ -87,3 +87,34 @@ describe("shared API clients", () => {
 		});
 	});
 });
+
+it("values public orderbook auctions from the prices map", async () => {
+	const sellToken = "0x0000000000000000000000000000000000000001";
+	const buyToken = "0x0000000000000000000000000000000000000002";
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(
+			async () =>
+				new Response(
+					JSON.stringify({
+						prices: { [sellToken]: "1000000000000000000", [buyToken]: "2000000000000000000" },
+						orders: [
+							{
+								uid: "0x01",
+								sellToken,
+								buyToken,
+								sellAmount: "2000000000000000001",
+								buyAmount: "1",
+								kind: "sell",
+								sellTokenBalance: "erc20",
+								buyTokenBalance: "erc20",
+							},
+						],
+					}),
+				),
+		),
+	);
+	const orders = await new OrderbookClient("http://orderbook").solvableOrders();
+	expect(orders[0]?.nativeSellValue).toBe(2000000000000000001n);
+	expect(orders[0]?.nativeBuyValue).toBe(2n);
+});

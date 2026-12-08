@@ -124,6 +124,7 @@ export function createInternalApp(ctx: AppContext): Hono {
 	app.get("/healthz", (c) => c.json({ status: "ok" }));
 
 	const solve = createSolveRoute({
+		chainId: ctx.chainId,
 		minCollateral: ctx.cL,
 		collateralRatioBps: ctx.collateralRatioBps,
 		db: ctx.db,

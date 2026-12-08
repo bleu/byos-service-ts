@@ -2,9 +2,11 @@ import {
 	COW_PROTOCOL_SETTLEMENT_CONTRACT_ADDRESS,
 	type EvmChainInfo,
 	getChainInfo,
+	getWrappedTokenForChain,
 	isEvmChainInfo,
 	isSupportedChain,
 	ORDER_BOOK_PROD_CONFIG,
+	SupportedChainId,
 } from "@cowprotocol/cow-sdk";
 import { type Address, type Chain, defineChain } from "viem";
 import { foundry } from "viem/chains";
@@ -155,3 +157,10 @@ const LOCAL_ORDERBOOK_URL = "http://localhost:8080";
 /** Anvil settlement address — the same as the mainnet singleton, baked into
  * the offline-mode fork by e2e-stack.sh. */
 const LOCAL_SETTLEMENT_ADDRESS: Address = "0x9008D19f58AAbD9eD0D60971565AA8510560ab41";
+
+/** Wrapped native token from the SDK registry. Local anvil forks mainnet. */
+export function wrappedNativeTokenFor(chainId: number | undefined): Address | undefined {
+	const registryChainId = chainId === foundry.id ? SupportedChainId.MAINNET : chainId;
+	if (registryChainId === undefined || !isSupportedChain(registryChainId)) return undefined;
+	return getWrappedTokenForChain(registryChainId)?.address as Address | undefined;
+}

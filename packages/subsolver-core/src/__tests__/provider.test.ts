@@ -61,12 +61,12 @@ describe("alternative route quoting", () => {
 			2,
 		);
 		expect(results.map(({ order, route }) => [order.uid, route?.quoteBuyAmount])).toEqual([
-			["first", 2n],
 			["first", 3n],
+			["first", 2n],
 			["empty", undefined],
 			["error", undefined],
-			["last", 2n],
 			["last", 3n],
+			["last", 2n],
 		]);
 		expect(results[3]?.error).toBeInstanceOf(Error);
 	});
@@ -166,4 +166,47 @@ describe("streamQuotes", () => {
 		await done;
 		expect(seen).toEqual(["0x01", "0x02"]);
 	});
+});
+
+describe("simulation shortlist", () => {
+	it("keeps only the three greatest advertised outputs rather than the largest floors", async () => {
+		const routes = [1n, 5n, 2n, 4n, 3n].map((output) => ({
+			expectedBuyAmount: output,
+			quoteBuyAmount: 100n - output,
+			minBuyAmount: 100n - output,
+			interactions: [],
+		}));
+		const results = await quoteBatch(
+			{ name: "test", quote: async () => null, quoteMany: async () => routes },
+			[{ ...candidate("priced"), nativeSellValue: 10n ** 18n + 1n }],
+		);
+		expect(results.map(({ route }) => route?.expectedBuyAmount)).toEqual([5n, 4n, 3n]);
+	});
+});
+
+describe("configurable significant native-token value", () => {
+	it.each([
+		{ threshold: 500n, value: 499n, expected: 1 },
+		{ threshold: 500n, value: 500n, expected: 1 },
+		{ threshold: 500n, value: 501n, expected: 3 },
+		{ threshold: 0n, value: 0n, expected: 1 },
+		{ threshold: 0n, value: 1n, expected: 3 },
+		{ threshold: 900719925474099312345n, value: 900719925474099312346n, expected: 3 },
+	])(
+		"requests $expected routes for $value wei with threshold $threshold",
+		async ({ threshold, value, expected }) => {
+			const route = { minBuyAmount: 1n, quoteBuyAmount: 1n, interactions: [] };
+			const quote = vi.fn(async () => route);
+			const quoteMany = vi.fn(async () => [route, route, route]);
+			expect(
+				await quoteBatch(
+					{ name: "test", quote, quoteMany },
+					[{ ...candidate("custom"), nativeSellValue: value }],
+					1,
+					threshold,
+				),
+			).toHaveLength(expected);
+			expect(quoteMany).toHaveBeenCalledTimes(expected === 3 ? 1 : 0);
+		},
+	);
 });

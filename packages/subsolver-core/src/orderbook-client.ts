@@ -1,8 +1,13 @@
+import type { SettlementInteraction } from "@byos/common";
 import type { Address, Hex } from "viem";
 import { parseEther } from "viem";
+import { simulationContext } from "./route-bidder.js";
 
 export interface OrderbookOrder {
 	uid: Hex;
+	preInteractions?: SettlementInteraction[];
+	postInteractions?: SettlementInteraction[];
+	requiresWrapper?: boolean;
 	sellToken: Address;
 	buyToken: Address;
 	sellAmount: bigint;
@@ -19,6 +24,10 @@ export interface OrderbookOrder {
 }
 
 interface AuctionOrderDto {
+	preInteractions?: { target: string; value: string; callData: string }[];
+	postInteractions?: { target: string; value: string; callData: string }[];
+	flashloanHint?: unknown;
+	wrappers?: unknown[];
 	uid: string;
 	sellToken: string;
 	buyToken: string;
@@ -33,6 +42,7 @@ interface AuctionOrderDto {
 }
 
 export interface AuctionDto {
+	prices?: Record<string, string>;
 	orders: AuctionOrderDto[];
 	tokens?: Record<string, { referencePrice?: string | null }>;
 }
@@ -49,14 +59,15 @@ export function toOrderbookOrders(auction: AuctionDto): OrderbookOrder[] {
 		.map((order) => {
 			const nativeBuyValue = nativeValue(
 				BigInt(order.buyAmount),
-				auction.tokens?.[order.buyToken]?.referencePrice,
+				auction.tokens?.[order.buyToken]?.referencePrice ?? auction.prices?.[order.buyToken],
 			);
 			const nativeSellValue = nativeValue(
 				BigInt(order.sellAmount),
-				auction.tokens?.[order.sellToken]?.referencePrice,
+				auction.tokens?.[order.sellToken]?.referencePrice ?? auction.prices?.[order.sellToken],
 			);
 			return {
 				uid: order.uid as Hex,
+				...simulationContext(order),
 				sellToken: order.sellToken as Address,
 				buyToken: order.buyToken as Address,
 				sellAmount: BigInt(order.sellAmount),
