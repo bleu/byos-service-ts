@@ -34,8 +34,19 @@ export interface SimulationFailureParams {
 /** Outcome of validating a single proposal. */
 export type Verdict =
 	| { kind: "accept"; simulation: SimulationOutcome | null }
-	| { kind: "reject"; reason: RejectionReason }
-	| { kind: "simFailed"; simulationFailureParams?: SimulationFailureParams; revertReason?: string };
+	| {
+			kind: "reject";
+			reason: RejectionReason;
+			/** Route diagnostics are retained only after settlement simulation executes. */
+			simulationRan: boolean;
+	  }
+	| {
+			kind: "simFailed";
+			/** Whether settlement simulation executed, rather than only metadata resolution. */
+			simulationRan: boolean;
+			simulationFailureParams?: SimulationFailureParams;
+			revertReason?: string;
+	  };
 
 /** Validates a single proposal. Returns null to skip (retry next tick). */
 export interface ValidateProposal {

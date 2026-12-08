@@ -298,7 +298,7 @@ export function createPublicRoutes(config: RoutesConfig) {
 			await store.writeToLog(
 				config.db,
 				id,
-				{ ...proposalForValidation, settlementPenaltyCap: null },
+				{ ...proposalForValidation, interactions: [], settlementPenaltyCap: null },
 				"rejected",
 				"AuctionClosed",
 				null,
@@ -312,7 +312,11 @@ export function createPublicRoutes(config: RoutesConfig) {
 			await store.writeToLog(
 				config.db,
 				id,
-				{ ...proposalForValidation, settlementPenaltyCap: null },
+				{
+					...proposalForValidation,
+					interactions: verdict.simulationRan ? parsed.interactions : [],
+					settlementPenaltyCap: null,
+				},
 				"rejected",
 				reason,
 				null,
@@ -345,10 +349,14 @@ export function createPublicRoutes(config: RoutesConfig) {
 			await store.writeToLog(
 				config.db,
 				id,
-				{ ...proposalForValidation, settlementPenaltyCap: null },
+				{
+					...proposalForValidation,
+					interactions: verdict.simulationRan ? parsed.interactions : [],
+					settlementPenaltyCap: null,
+				},
 				toStatus,
 				rejectionReason,
-				verdict.simulationFailureParams ?? null,
+				verdict.simulationRan ? (verdict.simulationFailureParams ?? null) : null,
 			);
 			config.onAuditEvent({
 				occurredAt: new Date(),

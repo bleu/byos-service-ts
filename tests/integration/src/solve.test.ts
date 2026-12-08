@@ -304,7 +304,8 @@ describe("same-sub-solver alternatives", () => {
 			validator: {
 				validate: async (proposal) => {
 					validated.push(proposal.nonce);
-					if (proposal.nonce === 7002n) return { kind: "simFailed", revertReason: "bad route" };
+					if (proposal.nonce === 7002n)
+						return { simulationRan: true, kind: "simFailed", revertReason: "bad route" };
 					const verdict = await acceptAll.validate(proposal);
 					if (verdict.kind !== "accept" || !verdict.simulation)
 						throw new Error("expected simulation");
