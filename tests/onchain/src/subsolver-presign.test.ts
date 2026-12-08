@@ -89,6 +89,7 @@ describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1")("sub-solver simulation pr
 		const route: ProviderRoute = {
 			minBuyAmount: 1010n,
 			quoteBuyAmount: 1010n,
+			gasLimit: 1_000_000n,
 			interactions: [
 				{
 					target: WETH,
@@ -126,7 +127,10 @@ describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1")("sub-solver simulation pr
 				args: [VAULT_RELAYER, 1000n],
 			}),
 		);
-		expect(await bidder(order, route, expiry)).toMatchObject({
+		const measuredBid = await bidder(order, route, expiry);
+		expect(measuredBid?.gasLimit).toBeGreaterThan(30_000n);
+		expect(measuredBid?.gasLimit).toBeLessThan(5_000_000n);
+		expect(measuredBid).toMatchObject({
 			minBuyAmount: 1015n,
 			quoteBuyAmount: 1015n,
 		});

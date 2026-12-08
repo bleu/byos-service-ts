@@ -315,6 +315,7 @@ describe("Binance route alternatives", () => {
 				...route,
 				minBuyAmount: 115n,
 				quoteBuyAmount: 115n,
+				gasLimit: 1_000_000n,
 			}));
 		const { solver, submit } = setup({ bidRoute });
 		await solver.pollOnce(100n);

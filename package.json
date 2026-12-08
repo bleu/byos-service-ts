@@ -37,7 +37,8 @@
 		"logs": "./scripts/logs.sh",
 		"check-ports": "./scripts/check-ports.sh",
 		"test:deployment": "python3 -m unittest discover -s scripts/deployment -p \"test_*.py\"",
-		"test:deployment:context": "python3 scripts/deployment/check-build-context.py"
+		"test:deployment:context": "python3 scripts/deployment/check-build-context.py",
+		"sync:contracts": "node scripts/sync-contract-artifacts.mjs"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.0.0",

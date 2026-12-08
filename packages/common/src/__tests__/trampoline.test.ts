@@ -14,6 +14,7 @@ function sampleProposal(): Proposal {
 		sellAmount: 1_000_000n,
 		minBuyAmount: 990_000n,
 		quoteBuyAmount: 990_000n,
+		gasLimit: 1_000_000n,
 		validUntil: 1_700_000_000n,
 		nonce: 1n,
 	};
@@ -62,7 +63,7 @@ describe("trampoline encoding", () => {
 		// Verify selector matches keccak256 of the function signature
 		const expectedSelector = keccak256(
 			toHex(
-				"execute((bytes32,address,address,uint256,uint256,uint256,uint256,uint256),(address,uint256,bytes)[],bytes)",
+				"execute((bytes32,address,address,uint256,uint256,uint256,uint256,uint256,uint256),(address,uint256,bytes)[],bytes)",
 			),
 		).slice(0, 10);
 		expect(execute.callData.slice(0, 10)).toBe(expectedSelector);
@@ -81,6 +82,7 @@ describe("trampoline encoding", () => {
 		});
 
 		expect(decoded.functionName).toBe("execute");
+		if (decoded.functionName !== "execute") throw new Error("expected execute");
 		const [decodedProposal, decodedInteractions, decodedSig] = decoded.args;
 
 		expect(decodedProposal.orderUidHash).toBe(proposal.orderUidHash);
@@ -91,6 +93,7 @@ describe("trampoline encoding", () => {
 		expect(decodedProposal.quoteBuyAmount).toBe(proposal.quoteBuyAmount);
 		expect(decodedProposal.validUntil).toBe(proposal.validUntil);
 		expect(decodedProposal.nonce).toBe(proposal.nonce);
+		expect(decodedProposal.gasLimit).toBe(proposal.gasLimit);
 		expect(decodedInteractions).toHaveLength(1);
 		expect(decodedInteractions[0]?.target.toLowerCase()).toBe(
 			interactions[0]?.target.toLowerCase(),

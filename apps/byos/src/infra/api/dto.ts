@@ -16,6 +16,7 @@ export interface ParsedProposal {
 	sellAmount: bigint;
 	minBuyAmount: bigint;
 	quoteBuyAmount: bigint;
+	gasLimit: bigint;
 	interactions: ContractInteraction[];
 	interactionsHash: Hex;
 	validUntil: bigint;
@@ -50,6 +51,7 @@ export function parseCreateProposalRequest(body: CreateProposalRequest): ParsedP
 		sellAmount: BigInt(body.sellAmount),
 		minBuyAmount: BigInt(body.minBuyAmount),
 		quoteBuyAmount: BigInt(body.quoteBuyAmount),
+		gasLimit: BigInt(body.gasLimit),
 		interactions,
 		interactionsHash,
 		validUntil: BigInt(body.validUntil),
@@ -72,6 +74,7 @@ export function proposalToGetResponse(p: Proposal) {
 		sellAmount: p.sellAmount.toString(),
 		minBuyAmount: p.minBuyAmount.toString(),
 		quoteBuyAmount: p.quoteBuyAmount.toString(),
+		gasLimit: p.gasLimit?.toString() ?? null,
 		interactions: p.interactions.map((i) => ({
 			target: i.target,
 			value: i.value.toString(),
@@ -112,6 +115,7 @@ export function proposalToMetadata(p: Proposal) {
 		sellAmount: p.sellAmount.toString(),
 		minBuyAmount: p.minBuyAmount.toString(),
 		quoteBuyAmount: p.quoteBuyAmount.toString(),
+		gasLimit: p.gasLimit?.toString() ?? null,
 		validUntil: p.validUntil.toString(),
 		status: p.status,
 		createdAt: p.createdAt.toISOString(),

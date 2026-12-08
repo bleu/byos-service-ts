@@ -148,7 +148,7 @@ export async function createRouteBidder(config: BidderConfig): Promise<RouteBidd
 			const synthetic = presignedSimulationOrder(order, domainSeparator, settlement);
 			const proposal = await buildProposalFromRoute(
 				order,
-				route,
+				{ ...route, gasLimit: 5_000_000n },
 				validUntil,
 				randomNonce(),
 				config.domain,
@@ -251,6 +251,7 @@ export async function createRouteBidder(config: BidderConfig): Promise<RouteBidd
 				throw new Error(reason);
 			}
 			let delivered: bigint | undefined;
+			let executeGasUsed: bigint | undefined;
 			for (const log of call.logs) {
 				if (log.address.toLowerCase() !== trampoline.toLowerCase()) continue;
 				try {
@@ -263,15 +264,18 @@ export async function createRouteBidder(config: BidderConfig): Promise<RouteBidd
 					if (
 						event.args._orderUidHash !== keccak256(order.uid) ||
 						event.args._floor !== proposal.minBuyAmount ||
-						event.args._ceiling !== proposal.quoteBuyAmount
+						event.args._ceiling !== proposal.quoteBuyAmount ||
+						event.args._gasLimit !== proposal.gasLimit ||
+						event.args._gasUsed > proposal.gasLimit
 					)
 						continue;
 					delivered = event.args._delta;
+					executeGasUsed = event.args._gasUsed;
 				} catch {
 					/* Other events cannot supply delivery. */
 				}
 			}
-			if (delivered === undefined || delivered < route.minBuyAmount)
+			if (delivered === undefined || executeGasUsed === undefined || delivered < route.minBuyAmount)
 				throw new Error("Missing valid Executed delivery");
 			const quote =
 				delivered > route.quoteBuyAmount
@@ -287,7 +291,12 @@ export async function createRouteBidder(config: BidderConfig): Promise<RouteBidd
 				},
 				"simulated route bid",
 			);
-			return { ...route, minBuyAmount: quote, quoteBuyAmount: quote };
+			return {
+				...route,
+				minBuyAmount: quote,
+				quoteBuyAmount: quote,
+				gasLimit: executeGasUsed + (executeGasUsed + 4n) / 5n + 30_000n,
+			};
 		} catch (error) {
 			config.logger.warn({ orderUid: order.uid, err: error }, "route simulation failed");
 			return null;

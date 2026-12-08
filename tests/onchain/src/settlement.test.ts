@@ -189,6 +189,7 @@ describe.skipIf(!ENABLED)("on-chain settlement", () => {
 				sellAmount: fill,
 				minBuyAmount: fill,
 				quoteBuyAmount: fill,
+				gasLimit: 1_000_000n,
 				validUntil: BigInt(validTo),
 				nonce: partiallyFillable ? 102n : 101n,
 			};

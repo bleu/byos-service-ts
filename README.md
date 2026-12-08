@@ -199,3 +199,18 @@ actual authorization rather than the dummy authenticator override.
 General Atomic Bundle wrapper orders are currently rejected as `UnsupportedOrder`
 and skipped by `/solve`; support for the dedicated flash loan router does not imply
 support for `wrappedSettle` chains.
+
+## Signed proposal gas budgets
+
+New proposals require positive decimal-string `gasLimit`, signed as the final
+`ProposalData` field after `nonce`. It bounds measured Trampoline execute-body gas;
+it is separate from the simulated full-settlement gas used for scoring and gas cuts.
+See [ADR-0027](docs/adr/0027-signed-execution-gas-budget.md).
+
+This schema needs a new immutable contract generation and fresh signatures. Drain
+old submissions before cutover; retain old configuration for financial reconciliation.
+Historical proposal rows retain NULL limits and their original event decoder. This
+source change performs no deployment or live migration.
+
+Regenerate local artifacts with `pnpm sync:contracts /path/to/byos-contracts` after
+building/testing that checkout. Provenance is recorded in `contracts-artifacts.json`.

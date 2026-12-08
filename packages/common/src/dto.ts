@@ -50,6 +50,10 @@ export const createProposalRequestSchema = z.object({
 	sellAmount: u256String,
 	minBuyAmount: u256String,
 	quoteBuyAmount: u256String,
+	gasLimit: u256String.refine(
+		(value) => value.length <= 78 && /^\d+$/.test(value) && BigInt(value) > 0n,
+		"gasLimit must be positive",
+	),
 	interactions: z.array(interactionSchema),
 	validUntil: u256String,
 	nonce: u256String,
@@ -195,6 +199,7 @@ export const getProposalResponseSchema = z
 		sellAmount: z.string(),
 		minBuyAmount: z.string(),
 		quoteBuyAmount: z.string(),
+		gasLimit: z.string().nullable(),
 		validUntil: z.string(),
 		status: statusSchema,
 		rejectionReason: z.string().optional(),

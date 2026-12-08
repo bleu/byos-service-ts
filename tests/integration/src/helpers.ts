@@ -205,6 +205,7 @@ export async function signAndSubmitProposal(app: Hono, overrides?: ProposalOverr
 		sellAmount,
 		minBuyAmount,
 		quoteBuyAmount,
+		gasLimit: 1_000_000n,
 		validUntil,
 		nonce,
 	};
@@ -217,6 +218,7 @@ export async function signAndSubmitProposal(app: Hono, overrides?: ProposalOverr
 		sellAmount: sellAmount.toString(),
 		minBuyAmount: minBuyAmount.toString(),
 		quoteBuyAmount: quoteBuyAmount.toString(),
+		gasLimit: "1000000",
 		interactions: interactions.map((i) => ({
 			target: i.target,
 			value: i.value.toString(),
@@ -297,6 +299,7 @@ export async function seedProposal(
 					sellAmount: sellAmount.toString(),
 					minBuyAmount: minBuyAmount.toString(),
 					quoteBuyAmount: quoteBuyAmount.toString(),
+					gasLimit: "1000000",
 					sellToken: sellToken.toLowerCase(),
 					buyToken: buyToken.toLowerCase(),
 					interactions:
@@ -335,6 +338,7 @@ export async function seedProposal(
 			sellAmount,
 			minBuyAmount,
 			quoteBuyAmount,
+			gasLimit: 1_000_000n,
 			sellToken,
 			buyToken,
 			interactions: overrides.interactions ?? [],

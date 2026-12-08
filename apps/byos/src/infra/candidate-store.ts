@@ -13,6 +13,7 @@ export interface Candidate {
 	sellAmount: bigint;
 	minBuyAmount: bigint;
 	quoteBuyAmount: bigint;
+	gasLimit: bigint;
 	sellToken: Address;
 	buyToken: Address;
 	interactions: ContractInteraction[];

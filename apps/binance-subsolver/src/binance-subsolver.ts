@@ -168,6 +168,7 @@ class BinanceProvider implements RouteProvider {
 					await onRoute({
 						expectedBuyAmount: BigInt(quote.toTokenAmount),
 						quoteBuyAmount: minBuyAmount,
+						gasLimit: 1_000_000n,
 						minBuyAmount,
 						interactions,
 					});
@@ -336,6 +337,7 @@ export class BinanceSubsolver {
 							scaledLimitBuy: result.order.scaledLimitBuy.toString(),
 							minBuyAmount: result.route.minBuyAmount.toString(),
 							quoteBuyAmount: result.route.quoteBuyAmount.toString(),
+							gasLimit: (result.route.gasLimit ?? 5_000_000n).toString(),
 							interactions: result.route.interactions.length,
 						},
 						"Binance route found",
@@ -390,6 +392,7 @@ export class BinanceSubsolver {
 								sellAmount: proposal.sellAmount.toString(),
 								minBuyAmount: proposal.minBuyAmount.toString(),
 								quoteBuyAmount: proposal.quoteBuyAmount.toString(),
+								gasLimit: proposal.gasLimit.toString(),
 								validUntil: proposal.validUntil.toString(),
 								nonce: proposal.nonce.toString(),
 								interactions: proposal.interactions.length,

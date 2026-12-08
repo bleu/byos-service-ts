@@ -215,6 +215,7 @@ describe("EthFlow native ETH sell order (COW-EthFlow)", () => {
 				sellAmount,
 				minBuyAmount,
 				quoteBuyAmount: expectedBuyAmount,
+				gasLimit: 1_000_000n,
 				interactions,
 			},
 			90_000,

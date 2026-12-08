@@ -71,8 +71,14 @@ function buildExecutedLog(trampoline: Address, orderUidHash: Hex, delta: bigint)
 	}) as [Hex, Hex];
 
 	const data = encodeAbiParameters(
-		[{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }],
-		[delta, 0n, 0n],
+		[
+			{ type: "uint256" },
+			{ type: "uint256" },
+			{ type: "uint256" },
+			{ type: "uint256" },
+			{ type: "uint256" },
+		],
+		[delta, 0n, 0n, 1_000_000n, 100_000n],
 	);
 
 	return { address: trampoline as Hex, topics, data };
@@ -141,6 +147,7 @@ function submittedProposal(): Proposal {
 		sellAmount: 1_000_000n,
 		minBuyAmount: 990_000n,
 		quoteBuyAmount: 990_000n,
+		gasLimit: 1_000_000n,
 		sellToken: "0xB1F1ee126e9c96231Cc3d3fAD7C08b4cf873b1f1",
 		buyToken: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
 		interactions: [],
@@ -348,6 +355,7 @@ describe("SimulationValidator native-buy settlement", () => {
 			sellAmount: record.order.sellAmount,
 			minBuyAmount: record.order.buyAmount,
 			quoteBuyAmount: (record.order.buyAmount * 102n) / 100n,
+			gasLimit: 1_000_000n,
 		};
 		_setLocalAuctionState({
 			auctionId: 1,
@@ -463,6 +471,7 @@ describe("SimulationValidator", () => {
 					sellAmount: proposal.sellAmount,
 					minBuyAmount: proposal.minBuyAmount,
 					quoteBuyAmount: proposal.quoteBuyAmount,
+					gasLimit: proposal.gasLimit!,
 					validUntil: proposal.validUntil,
 					nonce: proposal.nonce,
 				},
@@ -1392,6 +1401,7 @@ it("routes the real BNB Aave collateral swap through the router without env conf
 		sellAmount: record.order.sellAmount,
 		minBuyAmount: record.order.buyAmount,
 		quoteBuyAmount,
+		gasLimit: 1_000_000n,
 	};
 	_setLocalAuctionState({
 		auctionId: 1,

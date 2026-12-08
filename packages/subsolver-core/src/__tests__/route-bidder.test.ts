@@ -44,8 +44,14 @@ function event(delta = 1020n, emitter = trampoline, hash = keccak256(order.uid))
 			args: { _orderUidHash: hash },
 		}),
 		data: encodeAbiParameters(
-			[{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }],
-			[delta, 1010n, 1010n],
+			[
+				{ type: "uint256" },
+				{ type: "uint256" },
+				{ type: "uint256" },
+				{ type: "uint256" },
+				{ type: "uint256" },
+			],
+			[delta, 1010n, 1010n, 5_000_000n, 100_000n],
 		),
 	};
 }
@@ -105,6 +111,7 @@ describe("simulation-priced sub-solver routes", () => {
 		expect(await (await create())(order, route, expiry())).toMatchObject({
 			minBuyAmount: quote,
 			quoteBuyAmount: quote,
+			gasLimit: 150_000n,
 		});
 		expect(route.quoteBuyAmount).toBe(1010n);
 	});

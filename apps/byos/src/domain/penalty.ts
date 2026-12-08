@@ -4,8 +4,8 @@ import type { Proposal } from "./proposal.js";
 /** The signed terms a settled proposal's Executed event must carry. */
 export type ExecutedExpectation = Pick<
 	Proposal,
-	"subSolver" | "orderUidHash" | "minBuyAmount" | "quoteBuyAmount"
->;
+	"subSolver" | "orderUidHash" | "minBuyAmount" | "quoteBuyAmount" | "gasLimit"
+> & { trampoline?: Address | null };
 
 /** The chain edge the penalty loop drives — Rust's DebitEscrow trait. */
 export interface DebitEscrow {

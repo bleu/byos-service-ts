@@ -15,6 +15,7 @@ export interface Proposal {
 	sellAmount: bigint;
 	minBuyAmount: bigint;
 	quoteBuyAmount: bigint;
+	gasLimit: bigint | null;
 	sellToken: Address;
 	buyToken: Address;
 	interactions: ContractInteraction[];
