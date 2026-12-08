@@ -65,3 +65,30 @@ describe("health listener config", () => {
 		},
 	);
 });
+
+describe("significant native-token threshold", () => {
+	it.each(["orderbook", "aws", "solve"])("defaults to one native token in %s mode", (method) => {
+		expect(
+			parseConfig({
+				...base,
+				DISCOVERY_METHOD: method,
+				DISCOVERY_URL: "http://discovery",
+				SUBSOLVER_BEARER: "secret",
+			}).significantNativeTokenWei,
+		).toBe(10n ** 18n);
+	});
+	it.each(["0", "1", "500000000000000000", "900719925474099312345"])(
+		"preserves exact decimal wei %s",
+		(value) => {
+			expect(
+				parseConfig({ ...base, SUBSOLVER_BEARER: "secret", SIGNIFICANT_NATIVE_TOKEN_WEI: value })
+					.significantNativeTokenWei,
+			).toBe(BigInt(value));
+		},
+	);
+	it.each(["-1", "1.5", "1e18", "0x10", "", "invalid"])("rejects invalid wei %s", (value) => {
+		expect(() =>
+			parseConfig({ ...base, SUBSOLVER_BEARER: "secret", SIGNIFICANT_NATIVE_TOKEN_WEI: value }),
+		).toThrow(/SIGNIFICANT_NATIVE_TOKEN_WEI/);
+	});
+});

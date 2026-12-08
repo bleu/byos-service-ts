@@ -1,5 +1,5 @@
 import { byosDomain } from "@byos/common";
-import type { ByosClient, OrderbookOrder } from "@byos/subsolver-core";
+import type { ByosClient, OrderbookOrder, RouteBidder } from "@byos/subsolver-core";
 import { ByosRateLimitError, OrderFilter, RequestBudget } from "@byos/subsolver-core";
 import pino from "pino";
 import { decodeFunctionData, erc20Abi, maxUint256 } from "viem";
@@ -16,6 +16,7 @@ const trampolineAddress = "0x0000000000000000000000000000000000000005" as const;
 const logger = pino({ level: "silent" });
 
 const config: Config = {
+	significantNativeTokenWei: 10n ** 18n,
 	shouldSweepBuyTokens: false,
 	solvePort: 3001,
 	discoveryMethod: "orderbook",
@@ -80,6 +81,7 @@ function subsolver(
 		logger,
 		new RequestBudget(),
 		new OrderFilter({ closeToExecutionTopN: config.closeToExecutionTopN }),
+		async (_order, route) => route,
 	);
 }
 
@@ -192,6 +194,7 @@ describe("Binance correlated slippage", () => {
 				logger,
 				new RequestBudget(),
 				new OrderFilter({ closeToExecutionTopN: 20 }),
+				async (_order, route) => route,
 			);
 			await subSolver.pollOnce(100n);
 			expect(getQuotes).toHaveBeenCalledTimes(2);
@@ -227,6 +230,8 @@ describe("Binance route alternatives", () => {
 			rateLimited?: boolean;
 			budget?: RequestBudget;
 			nativeSellValue?: bigint;
+			significantNativeTokenWei?: bigint;
+			bidRoute?: RouteBidder;
 			sweep?: BuyTokenSweep;
 		} = {},
 	) {
@@ -234,6 +239,17 @@ describe("Binance route alternatives", () => {
 		const getQuotes = vi.fn(async () =>
 			quotes.map((quoteId) => ({
 				quoteId,
+				toTokenAmount: (
+					{
+						long: "150",
+						short: "140",
+						duplicate: "140",
+						second: "130",
+						third: "120",
+						broken: "200",
+						"below-limit": "300",
+					} as Record<string, string>
+				)[quoteId]!,
 				approveTarget: factory,
 			})),
 		);
@@ -263,7 +279,13 @@ describe("Binance route alternatives", () => {
 			return submissionCount;
 		});
 		const solver = new BinanceSubsolver(
-			{ ...config, shouldSweepBuyTokens: !!options.sweep, weirollContract: options.sweep?.router },
+			{
+				...config,
+				significantNativeTokenWei:
+					options.significantNativeTokenWei ?? config.significantNativeTokenWei,
+				shouldSweepBuyTokens: !!options.sweep,
+				weirollContract: options.sweep?.router,
+			},
 			{
 				solvableOrders: async () => [
 					{ ...order(1), nativeSellValue: options.nativeSellValue ?? 10n ** 18n + 1n },
@@ -277,10 +299,34 @@ describe("Binance route alternatives", () => {
 			logger,
 			options.budget ?? new RequestBudget(),
 			new OrderFilter({ closeToExecutionTopN: 20 }),
+			options.bidRoute ?? (async (_order, route) => route),
 			options.sweep,
 		);
 		return { solver, submit };
 	}
+
+	it("submits stronger equal amounts only for routes whose local simulation succeeds", async () => {
+		const bidRoute = vi
+			.fn<RouteBidder>()
+			.mockResolvedValueOnce(null)
+			.mockImplementation(async (_order, route) => ({
+				...route,
+				minBuyAmount: 115n,
+				quoteBuyAmount: 115n,
+			}));
+		const { solver, submit } = setup({ bidRoute });
+		await solver.pollOnce(100n);
+		expect(bidRoute).toHaveBeenCalledTimes(3);
+		expect(submit).toHaveBeenCalledTimes(2);
+		for (const [proposal] of submit.mock.calls)
+			expect(proposal).toMatchObject({ minBuyAmount: 115n, quoteBuyAmount: 115n });
+	});
+
+	it("passes its configured significance threshold into route selection", async () => {
+		const { solver, submit } = setup({ nativeSellValue: 2n, significantNativeTokenWei: 1n });
+		await solver.pollOnce(100n);
+		expect(submit).toHaveBeenCalledTimes(3);
+	});
 
 	it("preserves the fixed minimum transfer when sweeping is disabled", async () => {
 		const { solver, submit } = setup();
@@ -332,13 +378,13 @@ describe("Binance route alternatives", () => {
 		}
 	});
 
-	it("submits three distinct viable routes with the shortest calldata, despite a failed build", async () => {
+	it("submits the three highest-output distinct viable routes, despite a failed build", async () => {
 		const { solver, submit } = setup();
 		await solver.pollOnce(100n);
 		expect(submit.mock.calls.map(([p]) => p.interactions[1]?.callData)).toEqual([
+			"0x11111111",
 			"0x11",
 			"0x2222",
-			"0x333333",
 		]);
 		expect(new Set(submit.mock.calls.map(([p]) => p.nonce)).size).toBe(3);
 		expect(submit.mock.calls.every(([p]) => p.orderUid === order(1).uid)).toBe(true);
@@ -347,12 +393,12 @@ describe("Binance route alternatives", () => {
 	});
 
 	it.each([0n, 10n ** 18n - 1n, 10n ** 18n])(
-		"submits only the shortest-calldata route for native sell value %s",
+		"submits one highest-output route at or below the native sell-value threshold %s",
 		async (nativeSellValue) => {
 			const { solver, submit } = setup({ nativeSellValue });
 			await solver.pollOnce(100n);
 			expect(submit.mock.calls.map(([proposal]) => proposal.interactions[1]?.callData)).toEqual([
-				"0x11",
+				"0x11111111",
 			]);
 		},
 	);
@@ -384,7 +430,7 @@ describe("Binance overlapping auction cycles", () => {
 		const getQuotes = vi.fn(async (_sell: string, _buy: string, amount: bigint) => {
 			// Orders with a gated amount wait until the test releases them.
 			if (gates.has(amount)) await new Promise<void>((resolve) => gates.set(amount, resolve));
-			return [{ quoteId: `q-${amount}`, approveTarget: factory }];
+			return [{ quoteId: `q-${amount}`, approveTarget: factory, toTokenAmount: "1100" }];
 		});
 		const buildSwap = vi.fn(async () => ({
 			from: trampolineAddress,
@@ -407,6 +453,7 @@ describe("Binance overlapping auction cycles", () => {
 			logger,
 			new RequestBudget(),
 			new OrderFilter({ closeToExecutionTopN: 20 }),
+			async (_order, route) => route,
 		);
 		const gate = (amount: bigint) => gates.set(amount, () => {});
 		const release = (amount: bigint) => gates.get(amount)?.();

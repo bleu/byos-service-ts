@@ -9,6 +9,7 @@ contract.
 | Test | Status |
 |------|--------|
 | Chain fixture boots with BYOS contracts | Implemented |
+| Sub-solver presignature simulation with real balances and approvals, no user signature | Implemented |
 | Partial fill settlement (50% + 30%) | Implemented |
 | Native-buy payout through trampoline and unwrap (full and partial fills) | Implemented |
 | Hooks settlement via HooksTrampoline | Placeholder (TODO) |
@@ -99,3 +100,14 @@ The test executes the generated approval, dynamic balance transfer, and
 revocation in one Multicall3 transaction with the same ordinary-CALL semantics
 as the trampoline. It checks nonzero and zero balances, allowance cleanup, and
 rollback on a subsequent failing call. It never broadcasts to BNB mainnet.
+
+Run the focused presignature regression with a local state snapshot:
+
+```sh
+RUN_ONCHAIN_TESTS=1 ANVIL_STATE_PATH=/absolute/path/to/anvil-state.json \
+  pnpm test:onchain tests/onchain/src/subsolver-presign.test.ts
+```
+
+It executes through GPv2Settlement and the VaultRelayer, confirms that missing
+approval or balance prevents simulation, and checks that successful measurement
+neither persists a presignature nor consumes the user's balance or allowance.

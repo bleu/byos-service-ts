@@ -1,3 +1,5 @@
+export const DEFAULT_SIGNIFICANT_NATIVE_TOKEN_WEI = 10n ** 18n;
+
 type Address = `0x${string}`;
 type ContractInteraction = { target: Address; value: bigint; callData: `0x${string}` };
 
@@ -16,6 +18,8 @@ export interface CandidateOrder {
 /** A route a provider has quoted but not yet signed or submitted. */
 export interface ProviderRoute {
 	quoteBuyAmount: bigint;
+	/** Advertised output before slippage, used only to shortlist routes. */
+	expectedBuyAmount?: bigint;
 	minBuyAmount: bigint;
 	interactions: ContractInteraction[];
 }
@@ -49,10 +53,13 @@ export async function streamQuotes(
 	orders: readonly CandidateOrder[],
 	onResult: (result: QuoteResult) => Promise<void>,
 	concurrency = 32,
+	significantNativeTokenWei = DEFAULT_SIGNIFICANT_NATIVE_TOKEN_WEI,
 ): Promise<void> {
 	if (!Number.isInteger(concurrency) || concurrency < 1) {
 		throw new Error("quote concurrency must be a positive integer");
 	}
+	if (significantNativeTokenWei < 0n)
+		throw new Error("Significant native-token threshold cannot be negative");
 	let cursor = 0;
 	const worker = async () => {
 		while (true) {
@@ -61,11 +68,20 @@ export async function streamQuotes(
 			let results: QuoteResult[];
 			try {
 				const routes =
-					provider.quoteMany && (order.nativeSellValue ?? 0n) > 10n ** 18n
+					provider.quoteMany && (order.nativeSellValue ?? 0n) > significantNativeTokenWei
 						? await provider.quoteMany(order)
 						: [await provider.quote(order)];
-				results =
-					routes.length > 0 ? routes.map((route) => ({ order, route })) : [{ order, route: null }];
+				results = routes.some((route) => route !== null)
+					? routes
+							.filter((route): route is ProviderRoute => route !== null)
+							.sort((a, b) => {
+								const left = a.expectedBuyAmount ?? a.quoteBuyAmount;
+								const right = b.expectedBuyAmount ?? b.quoteBuyAmount;
+								return left === right ? 0 : left > right ? -1 : 1;
+							})
+							.slice(0, 3)
+							.map((route) => ({ order, route }))
+					: [{ order, route: null }];
 			} catch (error) {
 				results = [{ order, route: null, error }];
 			}
@@ -80,6 +96,7 @@ export async function quoteBatch(
 	provider: RouteProvider,
 	orders: readonly CandidateOrder[],
 	concurrency = 32,
+	significantNativeTokenWei = DEFAULT_SIGNIFICANT_NATIVE_TOKEN_WEI,
 ): Promise<QuoteResult[]> {
 	const results = new Map<CandidateOrder, QuoteResult[]>();
 	await streamQuotes(
@@ -91,6 +108,7 @@ export async function quoteBatch(
 			results.set(result.order, group);
 		},
 		concurrency,
+		significantNativeTokenWei,
 	);
 	return orders.flatMap((order) => results.get(order) ?? []);
 }

@@ -50,21 +50,20 @@ guarantee parity or available liquidity; tighter slippage can reduce successful 
 
 ## Alternative routes
 
-Multiple alternatives are enabled only when the remaining sell amount is worth
-**strictly more than one native token**. The shared pipeline uses
-`nativeSellValue = sellAmount * sellToken.referencePrice / 10^18` (native wei),
-calculated from the `/solve` token reference prices, and compares it with
-`10^18`. An order at or below the threshold, or with no reference price, sends
-one route. The threshold uses the remaining auction sell amount, not the
-original full amount of a partially filled order. Other discovery modes use
-their available native valuation and default to one route when it is missing.
+`SIGNIFICANT_NATIVE_TOKEN_WEI` is a nonnegative decimal integer in native wei,
+parsed as `bigint`. It defaults to `1000000000000000000` (1 BNB on BNB Chain).
+Only orders whose remaining sell value is **strictly greater** request up to
+three routes. At or below the threshold, or when the sell-token price is missing,
+request and simulate one route. A value of `0` enables alternatives for every
+order with a positive known native sell value. The gate applies to `solve`, `aws`,
+and `orderbook` discovery; the latter also reads the public auction's `prices` map.
 
-The sub-solver builds the SWAP-mode quotes independently and submits the
-route with the shortest swap calldata, or up to three distinct viable routes
-with the shortest calldata when the native-value threshold is exceeded.
-Routes below the order's limit are excluded. A failed build or a rejected
-proposal does not discard the other alternatives. Each alternative is signed
-with its own nonce and consumes one BYOS submission-budget slot.
+For significant orders, the sub-solver builds SWAP-mode quotes independently and
+selects up to three distinct viable routes by highest advertised buy-token
+output. Routes below the order's
+limit are excluded, and a failed build does not discard other alternatives.
+Each shortlisted route is simulated locally before its final proposal is signed.
+Failed simulations are skipped. Each submission uses its own nonce and budget slot.
 
 BYOS simulates each proposal and selects the best eligible score using delivered
 output and gas. Submission does not cancel older proposals for the same order;
@@ -89,8 +88,9 @@ transfers that amount to settlement, then revokes the approval. These calls are
 atomic with the settlement. Approval must go to the resolved executor, not the
 router, and must be revoked because anyone can submit programs through the router.
 The sweep includes existing balances of that buy token. It does not sweep other
-tokens or native currency. The signed `minBuyAmount` and `quoteBuyAmount` stay at
-Binance's guaranteed minimum; additional delivery does not raise the clearing price.
+tokens or native currency. Observed delivery above Binance's guaranteed minimum raises the bid to the
+midpoint (rounded down), with `minBuyAmount = quoteBuyAmount`. Delivery below
+that signed floor will revert during execution.
 
 Set `SHOULD_SWEEP_BUY_TOKENS=false` to preserve the previous behavior: transfer
 only `minReceiveAmount` to settlement and leave surplus in the trampoline.
@@ -103,3 +103,18 @@ Validate the deployed executor on a disposable BNB fork (requires Anvil):
 RUN_ONCHAIN_TESTS=1 BNB_FORK_RPC_URL=https://bsc-dataseed.bnbchain.org \
   pnpm test:onchain tests/onchain/src/binance-buy-token-sweep.test.ts
 ```
+
+## Local bid simulation
+
+The simulator shares Fynd's policy: four concurrent simulations across all cycles,
+using real user capital and VaultRelayer approvals. Authorization overrides grant
+a dummy submitter access and presign a synthetic trade in settlement; no user
+signature or token balance/approval overrides are needed. The delivery amount
+comes only from the expected Trampoline's matching `Executed` event.
+
+Hooks supplied by discovery are preserved. Flash-loan and opaque wrapped orders
+are skipped. BYOS still validates the actual order and final signed proposal.
+The RPC must support `eth_simulateV1` with state overrides or the existing
+`eth_estimateGas` / `debug_traceCall` fallback. BNB uses the latest block's state
+and timestamp plus one second. Without buy-token sweeping, only the guaranteed
+minimum is transferred and there is ordinarily no observed uplift to bid.
