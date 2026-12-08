@@ -576,6 +576,10 @@ components:
         - `UnsupportedOrder` — the order is outside the simulation envelope
           (general Atomic Bundle wrappers or non-erc20 balances; ordinary hooks and
           dedicated FlashLoanRouter orders are supported).
+        - `NoSameAssetOrders` — the order sells and buys the same asset,
+          comparing addresses case-insensitively and treating native and wrapped
+          native tokens as equivalent in either direction. Same-asset hook orders
+          are also rejected.
         - `AmountMismatch` — for fill-or-kill orders, the proposal amount
           differs from the order's; for partial fills, the amount is
           zero, exceeds the order, or violates the limit price.
@@ -607,6 +611,7 @@ components:
         - InsufficientEscrow
         - ExposureCapExceeded
         - UnsupportedOrder
+        - NoSameAssetOrders
         - AmountMismatch
         - OrderNotFound
         - Unprofitable

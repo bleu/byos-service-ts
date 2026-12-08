@@ -1,10 +1,12 @@
 import {
+	BUY_ETH_ADDRESS,
 	type CowOrder,
 	type FlashloanHint,
 	OrderKind,
 	type OrderStatus,
 	type RejectionReason,
 	type SettlementInteraction,
+	wrappedNativeTokenFor,
 } from "@byos/common";
 import { parseEther } from "viem";
 import type { Proposal } from "./proposal.js";
@@ -27,11 +29,29 @@ export interface OrderRecord {
 	hasSettlementWrappers?: boolean;
 }
 
+/** Compare addresses as the driver does: native and wrapped native share an asset. */
+export function isSameAssetOrder(
+	order: { sellToken: string; buyToken: string },
+	chainId?: number,
+): boolean {
+	const wrapped = wrappedNativeTokenFor(chainId)?.toLowerCase();
+	const normalize = (token: string) => {
+		const address = token.toLowerCase();
+		return address === BUY_ETH_ADDRESS.toLowerCase() ? (wrapped ?? address) : address;
+	};
+	return normalize(order.sellToken) === normalize(order.buyToken);
+}
+
 /**
  * Validates the proposal against the order's envelope constraints.
  * Returns null if the proposal passes, or a RejectionReason if it fails.
  */
-export function checkEnvelope(record: OrderRecord, proposal: Proposal): RejectionReason | null {
+export function checkEnvelope(
+	record: OrderRecord,
+	proposal: Proposal,
+	chainId?: number,
+): RejectionReason | null {
+	if (isSameAssetOrder(record.order, chainId)) return "NoSameAssetOrders";
 	if (record.hasSettlementWrappers || !record.erc20Balances) {
 		return "UnsupportedOrder";
 	}

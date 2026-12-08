@@ -289,3 +289,7 @@ describe("simulation rejection response compatibility", () => {
 		).toBe(false);
 	});
 });
+
+it("accepts NoSameAssetOrders as a typed rejection reason", () => {
+	expect(rejectionReasonSchema.parse("NoSameAssetOrders")).toBe("NoSameAssetOrders");
+});

@@ -282,6 +282,12 @@ export class SimulationValidator implements ValidateProposal {
 			return { kind: "reject", reason: "OrderNotFound" };
 		}
 
+		// Step 2: Check envelope validity
+		const envelopeReason = checkEnvelope(record, proposal, this.publicClient.chain?.id);
+		if (envelopeReason) {
+			return { kind: "reject", reason: envelopeReason };
+		}
+
 		const sellTokenRefPrice = auctionState.prices.get(proposal.sellToken.toLowerCase());
 		if (!sellTokenRefPrice || sellTokenRefPrice <= 0n) {
 			return { kind: "reject", reason: "NativePriceUnavailable" };
@@ -304,12 +310,6 @@ export class SimulationValidator implements ValidateProposal {
 		);
 		const surplusPrice = auctionState.prices.get(surplusTkn.toLowerCase());
 		if (!surplusPrice) return { kind: "reject", reason: "NativePriceUnavailable" };
-
-		// Step 2: Check envelope validity
-		const envelopeReason = checkEnvelope(record, proposal);
-		if (envelopeReason) {
-			return { kind: "reject", reason: envelopeReason };
-		}
 
 		// Step 3: Gap check — reject if min/quote spread exceeds configured limits
 		const slippageReason = checkProposalSlippage(

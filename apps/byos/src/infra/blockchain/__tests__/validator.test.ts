@@ -1691,3 +1691,42 @@ describe("Trampoline deployment finality", () => {
 		expect(node.codeCalls).toEqual([{ address: TRAMPOLINE, blockTag: "finalized" }]);
 	});
 });
+
+describe("SimulationValidator same-asset orders", () => {
+	it.each([OrderKind.SELL, OrderKind.BUY])(
+		"rejects %s orders before price checks and simulation",
+		async (kind) => {
+			const proposal = submittedProposal();
+			const buyToken = proposal.sellToken.toLowerCase() as Address;
+			const record = sampleRecord(sampleOrder({ sellToken: proposal.sellToken, buyToken, kind }));
+			setupAuctionState(record, new Map());
+			const node = fakeNode();
+			expect(await validatorAt(node).validate({ ...proposal, buyToken })).toEqual({
+				kind: "reject",
+				reason: "NoSameAssetOrders",
+			});
+			expect(node.counts).toEqual({ addressOf: 0, simulateV1: 0 });
+			expect(node.traceCalls).toEqual([]);
+			expect(node.estimateCalls).toEqual([]);
+		},
+	);
+});
+
+it.each([false, true])(
+	"rejects native/wrapped-native before simulation (reverse=%s)",
+	async (reverse) => {
+		const weth = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2" as Address;
+		const sellToken = reverse ? (BUY_ETH_ADDRESS as Address) : weth;
+		const buyToken = reverse ? weth : (BUY_ETH_ADDRESS as Address);
+		const proposal = { ...submittedProposal(), sellToken, buyToken };
+		setupAuctionState(sampleRecord(sampleOrder({ sellToken, buyToken })), new Map());
+		const node = fakeNode({ chainId: 1 });
+		expect(await validatorAt(node).validate(proposal)).toEqual({
+			kind: "reject",
+			reason: "NoSameAssetOrders",
+		});
+		expect(node.counts).toEqual({ addressOf: 0, simulateV1: 0 });
+		expect(node.traceCalls).toEqual([]);
+		expect(node.estimateCalls).toEqual([]);
+	},
+);

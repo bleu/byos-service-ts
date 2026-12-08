@@ -87,3 +87,19 @@ The path is: receive auction, indexed DB read (~1ms), pre-filter (microseconds),
 - **The gas cut recovers gas approximately, not exactly.** The gap is accepted and monitored.
 - **Buffer debit after settlement.** After a successful settlement, the penalty job computes the gap between `quoteBuyAmount` and the delivered amount. It converts this gap to ETH with the auction reference price. The job debits the sub-solver's escrow for the ETH-equivalent gap.
 - **Proposal freshness gap.** With 3–5 block simulation intervals, proposals can be up to ~60s stale. The driver's re-simulation catches this, but with pick-one there is no fallback.
+
+
+### Why same-asset orders are rejected
+
+Spec: docs/shared/design-document.md#simulation
+
+BYOS's solution price map is keyed by the driver's canonical token address.
+Same-asset orders cannot represent independent sell-side and buy-side clearing
+prices, so accepting them can make settlement buffers cover a payout the route
+did not deliver. Rejecting them also at selection protects against candidates
+cached before deployment. Native and wrapped native must compare as one asset
+in either direction, using the chain's wrapped-token registry; comparing literal
+addresses alone misses native-marker orders. Hooks do not remove this risk.
+
+The Trampoline's ability to execute equal-address routes is unchanged. Its
+route-output floor alone does not establish that BYOS's encoded payout is safe.
