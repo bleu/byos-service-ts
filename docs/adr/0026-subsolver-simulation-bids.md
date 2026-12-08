@@ -16,16 +16,16 @@ their routes and can instead sign a stronger, enforceable minimum.
 
 ## Decision
 
-Request alternatives only when the remaining sell value exceeds the configurable
-`SIGNIFICANT_NATIVE_TOKEN_WEI` threshold (default `10^18` wei). Equality, smaller
-values, and missing prices select a single route. The setting is parsed exactly
-as a nonnegative decimal `bigint` and applies to all discovery modes. Public
-orderbook auctions supply prices via `prices`; normalize that format alongside
-the driver's `tokens[].referencePrice`.
-Select at most three distinct executable alternatives by advertised buy-token
-output (after provider fees where available). Binance previously preferred short
-calldata. Fynd discovers up to three pool-disjoint alternatives; it does not claim
-to find the globally best three routes.
+The configurable `SIGNIFICANT_NATIVE_TOKEN_WEI` threshold (default `10^18` wei)
+is parsed exactly as a nonnegative decimal `bigint` in all discovery modes.
+Binance builds the top two advertised outputs below the threshold and all quotes
+at or above it. Missing prices use zero native value. This replaces the original
+single-route/top-three policy for Binance to reduce work on small orders while
+allowing independent completed builds to bid without a batch barrier.
+Fynd retains its single-route policy at or below the threshold, and discovers
+up to three pool-disjoint alternatives above it. It does not claim to find the
+globally best three routes. Public orderbook auctions supply prices via `prices`;
+normalize that format alongside the driver's `tokens[].referencePrice`.
 
 Before submission, simulate the original proposal and measure the expected
 Trampoline's `Executed` delivery, matching its original order UID hash and signed
@@ -54,7 +54,8 @@ presignature overrides never enter a submission or persistent chain state.
   rather than settling with a gap covered by BYOS buffers.
 - Simulations that fail, lack a matching event, or encounter unavailable RPCs
   produce no proposal. There is no unsimulated fallback.
-- All overlapping cycles share a four-simulation limit per process. Per-request
+- All overlapping cycles share a configurable simulation limit per process
+  (`SIMULATION_CONCURRENCY`, default 32). Per-request
   transport timeouts bound RPC waits. Quote concurrency and BYOS request budgets
   continue to apply; simulation itself does not spend a BYOS request.
 - Local simulations increase latency and RPC load. Lowering the significance
@@ -63,3 +64,13 @@ presignature overrides never enter a submission or persistent chain state.
 - The settlement presignature mapping uses a known contract layout, unlike
   token-specific balance and allowance storage. An on-chain regression test
   verifies it against GPv2Settlement using real approvals and token transfers.
+
+## Streaming revision
+
+Binance builds the two greatest advertised buy-token outputs below the significance
+threshold and all quotes at or above it. Missing prices use zero native value.
+Completed builds proceed independently through simulation and submission, avoiding
+a slow sibling build delaying a ready route. A process-wide limit, using
+`BINANCE_QUOTE_CONCURRENCY`, bounds build-to-submission pipelines across cycles.
+Fynd retains its existing alternative selection. Simulation concurrency is
+configured independently to tune RPC capacity without changing quote concurrency.

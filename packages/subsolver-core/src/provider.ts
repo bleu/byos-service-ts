@@ -30,6 +30,11 @@ export interface ProviderRoute {
  */
 export interface RouteProvider {
 	readonly name: string;
+	/** Streams provider-selected alternatives without a batch barrier. */
+	streamRoutes?(
+		order: CandidateOrder,
+		onRoute: (route: ProviderRoute) => Promise<void>,
+	): Promise<void>;
 	quote(order: CandidateOrder): Promise<ProviderRoute | null>;
 	/** Independently executable alternatives for the same order. */
 	quoteMany?(order: CandidateOrder): Promise<ProviderRoute[]>;
@@ -65,6 +70,19 @@ export async function streamQuotes(
 		while (true) {
 			const order = orders[cursor++];
 			if (!order) return;
+			if (provider.streamRoutes) {
+				let emitted = false;
+				try {
+					await provider.streamRoutes(order, async (route) => {
+						emitted = true;
+						await onResult({ order, route });
+					});
+					if (!emitted) await onResult({ order, route: null });
+				} catch (error) {
+					await onResult({ order, route: null, error });
+				}
+				continue;
+			}
 			let results: QuoteResult[];
 			try {
 				const routes =

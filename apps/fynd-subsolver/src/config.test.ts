@@ -92,3 +92,16 @@ describe("significant native-token threshold", () => {
 		).toThrow(/SIGNIFICANT_NATIVE_TOKEN_WEI/);
 	});
 });
+
+describe("simulation concurrency", () => {
+	it("defaults to 32 and accepts overrides", () => {
+		const env = { ...base, SUBSOLVER_BEARER: "secret" };
+		expect(parseConfig(env).simulationConcurrency).toBe(32);
+		expect(parseConfig({ ...env, SIMULATION_CONCURRENCY: "8" }).simulationConcurrency).toBe(8);
+	});
+	it.each(["0", "-1", "1.5", "invalid", "Infinity"])("rejects invalid concurrency %s", (value) => {
+		expect(() =>
+			parseConfig({ ...base, SUBSOLVER_BEARER: "secret", SIMULATION_CONCURRENCY: value }),
+		).toThrow(/SIMULATION_CONCURRENCY/);
+	});
+});

@@ -8,6 +8,7 @@ import { z } from "zod";
 const addressSchema = z.string().refine(isAddress, { message: "must be a valid address" });
 
 const envSchema = z.object({
+	SIMULATION_CONCURRENCY: z.coerce.number().int().positive().default(32),
 	SIGNIFICANT_NATIVE_TOKEN_WEI: z
 		.string()
 		.regex(/^\d+$/, "Must be a nonnegative decimal wei amount")
@@ -47,6 +48,7 @@ const envSchema = z.object({
 });
 
 interface BaseConfig {
+	simulationConcurrency: number;
 	significantNativeTokenWei: bigint;
 	solvePort: number;
 	discoveryUrl: string;
@@ -92,6 +94,7 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
 		throw new Error("DISCOVERY_URL is required for orderbook and aws discovery methods");
 	}
 	const base = {
+		simulationConcurrency: result.data.SIMULATION_CONCURRENCY,
 		significantNativeTokenWei: result.data.SIGNIFICANT_NATIVE_TOKEN_WEI,
 		solvePort: result.data.SOLVE_PORT,
 		discoveryUrl: result.data.DISCOVERY_URL ?? "",
