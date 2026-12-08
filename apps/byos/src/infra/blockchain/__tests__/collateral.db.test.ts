@@ -176,7 +176,7 @@ it("admits pending siblings independently using persisted active exposure", asyn
 			statusChangedAt: new Date(),
 		};
 		const blocked = await validator.validate(bProposal);
-		expect(blocked).toEqual({ kind: "reject", reason: "ExposureCapExceeded" });
+		expect(blocked).toEqual({ kind: "reject", simulationRan: true, reason: "ExposureCapExceeded" });
 		// Once A leaves the live exposure set (cancelled), B is eligible.
 		await store.transition(ctx.db, a, "cancelled");
 		expect((await validator.validate(bProposal))?.kind).toBe("accept");

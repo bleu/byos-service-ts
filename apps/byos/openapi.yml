@@ -193,7 +193,9 @@ paths:
         `simulationFailureParams`, `settlementTxHash`, etc.).
 
         Archived proposals rejected before simulation retain their metadata,
-        with `interactions: []` and `simulationFailureParams: null`. Invalid
+        with `interactions: []` and `simulationFailureParams: null`. Retention depends
+        on whether settlement simulation ran, including failures during preliminary
+        Trampoline resolution; it does not depend on the rejection reason. Invalid
         signatures are rejected before persistence and create no archive row.
 
         **Note**: `interactions`, `nonce`, and `signature` are now included.

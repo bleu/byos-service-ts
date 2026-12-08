@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { createTestApp, signAndSubmitProposal } from "./helpers.js";
 
 const earlyReasons = [
+	RejectionReason.NoSameAssetOrders,
 	RejectionReason.InsufficientEscrow,
 	RejectionReason.UnsupportedOrder,
 	RejectionReason.AmountMismatch,
@@ -17,7 +18,7 @@ const earlyReasons = [
 describe("early rejection payload retention", () => {
 	it.each(earlyReasons)("keeps metadata but no route for %s", async (reason) => {
 		const app = await createTestApp({
-			validator: { validate: async () => ({ kind: "reject", reason }) },
+			validator: { validate: async () => ({ kind: "reject", reason, simulationRan: false }) },
 		});
 		try {
 			const { response } = await signAndSubmitProposal(app.publicApp);
@@ -61,7 +62,7 @@ describe("early rejection payload retention", () => {
 		"preserves interactions for post-simulation rejection %s",
 		async (reason) => {
 			const app = await createTestApp({
-				validator: { validate: async () => ({ kind: "reject", reason }) },
+				validator: { validate: async () => ({ kind: "reject", reason, simulationRan: true }) },
 			});
 			try {
 				await signAndSubmitProposal(app.publicApp);
@@ -89,3 +90,43 @@ describe("early rejection payload retention", () => {
 		}
 	});
 });
+
+it.each([false, true])(
+	"uses simulation execution, not the rejection reason, to retain a route (%s)",
+	async (simulationRan) => {
+		const app = await createTestApp({
+			validator: {
+				validate: async () => ({ kind: "reject", reason: "UnsupportedOrder", simulationRan }),
+			},
+		});
+		try {
+			await signAndSubmitProposal(app.publicApp);
+			const [row] = await app.ctx.db.select().from(proposalsLog);
+			expect(row?.interactions).toHaveLength(simulationRan ? 1 : 0);
+		} finally {
+			await app.ctx.cleanup();
+		}
+	},
+);
+
+it.each([false, true])(
+	"retains failed-simulation routes only when simulation ran (%s)",
+	async (simulationRan) => {
+		const app = await createTestApp({
+			validator: {
+				validate: async () => ({
+					kind: "simFailed",
+					revertReason: "resolution failed",
+					simulationRan,
+				}),
+			},
+		});
+		try {
+			await signAndSubmitProposal(app.publicApp);
+			const [row] = await app.ctx.db.select().from(proposalsLog);
+			expect(row?.interactions).toHaveLength(simulationRan ? 1 : 0);
+		} finally {
+			await app.ctx.cleanup();
+		}
+	},
+);

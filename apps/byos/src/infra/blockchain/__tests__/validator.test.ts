@@ -389,7 +389,7 @@ describe("SimulationValidator profitability gate", () => {
 
 		const verdict = await validatorWith(record, 0n).validate(proposal);
 
-		expect(verdict).toEqual({ kind: "reject", reason: "Unprofitable" });
+		expect(verdict).toEqual({ kind: "reject", simulationRan: true, reason: "Unprofitable" });
 	});
 
 	it("score exactly at a nonzero minScore rejects", async () => {
@@ -399,7 +399,7 @@ describe("SimulationValidator profitability gate", () => {
 
 		const verdict = await validatorWith(record, 10_000n).validate(proposal);
 
-		expect(verdict).toEqual({ kind: "reject", reason: "Unprofitable" });
+		expect(verdict).toEqual({ kind: "reject", simulationRan: true, reason: "Unprofitable" });
 	});
 
 	it("score above minScore accepts", async () => {
@@ -513,7 +513,11 @@ describe("SimulationValidator", () => {
 
 		const verdict = await validatorAt(node).validate(proposal);
 
-		expect(verdict).toEqual({ kind: "reject", reason: "SimulationMissingExecutedEvent" });
+		expect(verdict).toEqual({
+			kind: "reject",
+			simulationRan: true,
+			reason: "SimulationMissingExecutedEvent",
+		});
 	});
 
 	it("buy order gate prices the sell token", async () => {
@@ -550,7 +554,7 @@ describe("SimulationValidator", () => {
 		setupAuctionState(record);
 
 		const first = await validatorAt(fakeNode(), gasPrice).validate(submitted);
-		expect(first).toEqual({ kind: "reject", reason: "Unprofitable" });
+		expect(first).toEqual({ kind: "reject", simulationRan: true, reason: "Unprofitable" });
 	});
 
 	it("missing native price rejects with NativePriceUnavailable", async () => {
@@ -563,7 +567,11 @@ describe("SimulationValidator", () => {
 		setupAuctionState(record, new Map([[sellToken, ETHER]]));
 
 		const verdict = await validatorAt(fakeNode()).validate(submittedProposal());
-		expect(verdict).toEqual({ kind: "reject", reason: "NativePriceUnavailable" });
+		expect(verdict).toEqual({
+			kind: "reject",
+			simulationRan: false,
+			reason: "NativePriceUnavailable",
+		});
 	});
 
 	it("unknown order rejects proposal", async () => {
@@ -579,7 +587,7 @@ describe("SimulationValidator", () => {
 		});
 
 		const verdict = await validatorAt(fakeNode()).validate(submittedProposal());
-		expect(verdict).toEqual({ kind: "reject", reason: "OrderNotFound" });
+		expect(verdict).toEqual({ kind: "reject", simulationRan: false, reason: "OrderNotFound" });
 	});
 
 	it("no active auction defers judgment", async () => {
@@ -599,7 +607,7 @@ describe("SimulationValidator", () => {
 		setupAuctionState(record);
 
 		const verdict = await validatorAt(fakeNode()).validate(submittedProposal());
-		expect(verdict).toEqual({ kind: "reject", reason: "UnsupportedOrder" });
+		expect(verdict).toEqual({ kind: "reject", simulationRan: false, reason: "UnsupportedOrder" });
 	});
 
 	it("avoids BNB's implicit +12s price-provider failure and saves the requested EVM time", async () => {
@@ -661,6 +669,7 @@ describe("SimulationValidator", () => {
 		const node = fakeNode({ chainId: 56, simulateV1: async () => simulateRevert("0xdeadbeef") });
 		setupAuctionState(sampleRecord(sampleOrder()));
 		expect(await validatorAt(node).validate(submittedProposal())).toMatchObject({
+			simulationRan: true,
 			kind: "simFailed",
 			simulationFailureParams: {
 				blockNumber: "1000",
@@ -818,7 +827,7 @@ describe("SimulationValidator", () => {
 		setupAuctionState(record);
 
 		const verdict = await validatorAt(node).validate(submittedProposal());
-		expect(verdict).toMatchObject({ kind: "simFailed" });
+		expect(verdict).toMatchObject({ simulationRan: true, kind: "simFailed" });
 	});
 
 	it.each([
@@ -840,6 +849,7 @@ describe("SimulationValidator", () => {
 		const node = fakeNode({ simulateV1: async () => simulateRevert(data as Hex) });
 		setupAuctionState(sampleRecord(sampleOrder({ buyAmount: submittedProposal().quoteBuyAmount })));
 		expect(await validatorAt(node).validate(submittedProposal())).toMatchObject({
+			simulationRan: true,
 			kind: "simFailed",
 			revertReason: expected,
 		});
@@ -855,6 +865,7 @@ describe("SimulationValidator", () => {
 		expect(
 			await validatorAt(node).validate({ ...submittedProposal(), trampoline: null }),
 		).toMatchObject({
+			simulationRan: false,
 			kind: "simFailed",
 			revertReason: "0xdeadbeef",
 		});
@@ -873,6 +884,7 @@ describe("SimulationValidator", () => {
 				sampleRecord(sampleOrder({ buyAmount: submittedProposal().quoteBuyAmount })),
 			);
 			expect(await validatorAt(node).validate(submittedProposal())).toMatchObject({
+				simulationRan: true,
 				kind: "simFailed",
 				revertReason: data,
 			});
@@ -932,7 +944,8 @@ describe("SimulationValidator", () => {
 		const proposal = { ...submittedProposal(), trampoline: null };
 
 		const verdict = await validatorAt(node).validate(proposal);
-		expect(verdict).toEqual({ kind: "simFailed" });
+		expect(verdict).toEqual({ simulationRan: false, kind: "simFailed" });
+		expect(node.counts.simulateV1).toBe(0);
 	});
 });
 
@@ -965,7 +978,11 @@ describe("SimulationValidator gap check", () => {
 			10n ** 36n,
 		).validate(proposal);
 
-		expect(verdict).toEqual({ kind: "reject", reason: "ProposedSlippageOutrange" });
+		expect(verdict).toEqual({
+			kind: "reject",
+			simulationRan: false,
+			reason: "ProposedSlippageOutrange",
+		});
 	});
 
 	it("accepts when gap is exactly at the bps cap", async () => {
@@ -1003,7 +1020,11 @@ describe("SimulationValidator gap check", () => {
 			5_000n, // 5_000 wei native cap — gap of 10_000 atoms * 1 ETHER/atom > 5_000 * ETHER
 		).validate(proposal);
 
-		expect(verdict).toEqual({ kind: "reject", reason: "ProposedSlippageOutrange" });
+		expect(verdict).toEqual({
+			kind: "reject",
+			simulationRan: false,
+			reason: "ProposedSlippageOutrange",
+		});
 	});
 
 	it("passes when gap is zero", async () => {
@@ -1175,7 +1196,7 @@ describe("post-simulation collateral", () => {
 			gasPrice: 1n,
 			gasUsed: 1_000_000n,
 		}).validate(activeProposal());
-		expect(verdict).toEqual({ kind: "reject", reason: "ExposureCapExceeded" });
+		expect(verdict).toEqual({ kind: "reject", simulationRan: true, reason: "ExposureCapExceeded" });
 	});
 	it("defers on a failed collateral snapshot", async () => {
 		const verdict = await collateralValidator({
@@ -1325,6 +1346,7 @@ describe("flash loan proposal simulation", () => {
 		});
 		const verdict = await validatorAt(node).validate(submittedProposal());
 		expect(verdict).toMatchObject({
+			simulationRan: true,
 			kind: "simFailed",
 			revertReason: "repayment failed",
 			simulationFailureParams: {
@@ -1337,6 +1359,7 @@ describe("flash loan proposal simulation", () => {
 		const node = fakeNode();
 		expect(await validatorAt(node).validate(submittedProposal())).toEqual({
 			kind: "reject",
+			simulationRan: false,
 			reason: "UnsupportedOrder",
 		});
 		expect(node.counts.simulateV1).toBe(0);
@@ -1481,6 +1504,7 @@ describe("callTracer simulation fallback", () => {
 		setup();
 		const node = fakeNode({ simulateV1: async () => simulateRevert() });
 		expect(await validatorAt(node).validate(submittedProposal())).toMatchObject({
+			simulationRan: true,
 			kind: "simFailed",
 		});
 		expect(node.traceCalls).toEqual([]);
@@ -1524,6 +1548,7 @@ describe("callTracer simulation fallback", () => {
 			}),
 		});
 		expect(await validatorAt(node).validate(submittedProposal())).toMatchObject({
+			simulationRan: true,
 			kind: "simFailed",
 			revertReason: "repayment failed",
 		});
@@ -1554,6 +1579,7 @@ describe("callTracer simulation fallback", () => {
 		});
 		expect(await validatorAt(node).validate(submittedProposal())).toMatchObject({
 			kind: "reject",
+			simulationRan: true,
 			reason: "SimulationMissingExecutedEvent",
 		});
 	});
@@ -1608,6 +1634,7 @@ describe("callTracer simulation fallback", () => {
 		});
 		expect(await validatorAt(node).validate(submittedProposal())).toEqual({
 			kind: "reject",
+			simulationRan: true,
 			reason: "Unprofitable",
 		});
 	});
@@ -1626,6 +1653,7 @@ describe("callTracer simulation fallback", () => {
 			},
 		});
 		expect(await validatorAt(node).validate(submittedProposal())).toMatchObject({
+			simulationRan: true,
 			kind: "simFailed",
 			revertReason: "GPv2: order filled",
 		});
@@ -1641,6 +1669,7 @@ describe("Trampoline deployment finality", () => {
 			const node = fakeNode({ finalizedCode: async () => code });
 			expect(await validatorAt(node).validate(activeProposal())).toEqual({
 				kind: "reject",
+				simulationRan: false,
 				reason: "TrampolineNotFinalized",
 			});
 			expect(node.codeCalls).toEqual([{ address: TRAMPOLINE, blockTag: "finalized" }]);
@@ -1655,6 +1684,7 @@ describe("Trampoline deployment finality", () => {
 		const validator = validatorAt(node);
 		expect(await validator.validate(activeProposal())).toEqual({
 			kind: "reject",
+			simulationRan: false,
 			reason: "TrampolineNotFinalized",
 		});
 		code = "0x6000";
@@ -1685,6 +1715,7 @@ describe("Trampoline deployment finality", () => {
 		const node = fakeNode({ finalizedCode: async () => undefined });
 		expect(await validatorAt(node).validate({ ...activeProposal(), trampoline: null })).toEqual({
 			kind: "reject",
+			simulationRan: false,
 			reason: "TrampolineNotFinalized",
 		});
 		expect(node.counts.addressOf).toBe(1);
@@ -1703,6 +1734,7 @@ describe("SimulationValidator same-asset orders", () => {
 			const node = fakeNode();
 			expect(await validatorAt(node).validate({ ...proposal, buyToken })).toEqual({
 				kind: "reject",
+				simulationRan: false,
 				reason: "NoSameAssetOrders",
 			});
 			expect(node.counts).toEqual({ addressOf: 0, simulateV1: 0 });
@@ -1723,6 +1755,7 @@ it.each([false, true])(
 		const node = fakeNode({ chainId: 1 });
 		expect(await validatorAt(node).validate(proposal)).toEqual({
 			kind: "reject",
+			simulationRan: false,
 			reason: "NoSameAssetOrders",
 		});
 		expect(node.counts).toEqual({ addressOf: 0, simulateV1: 0 });

@@ -279,18 +279,18 @@ export class SimulationValidator implements ValidateProposal {
 
 		const record = auctionState.orders.get(proposal.orderUid.toLowerCase());
 		if (!record) {
-			return { kind: "reject", reason: "OrderNotFound" };
+			return { kind: "reject", reason: "OrderNotFound", simulationRan: false };
 		}
 
 		// Step 2: Check envelope validity
 		const envelopeReason = checkEnvelope(record, proposal, this.publicClient.chain?.id);
 		if (envelopeReason) {
-			return { kind: "reject", reason: envelopeReason };
+			return { kind: "reject", reason: envelopeReason, simulationRan: false };
 		}
 
 		const sellTokenRefPrice = auctionState.prices.get(proposal.sellToken.toLowerCase());
 		if (!sellTokenRefPrice || sellTokenRefPrice <= 0n) {
-			return { kind: "reject", reason: "NativePriceUnavailable" };
+			return { kind: "reject", reason: "NativePriceUnavailable", simulationRan: false };
 		}
 
 		// Slippage gap check uses buy token price for sell orders. Buy orders skip
@@ -298,7 +298,7 @@ export class SimulationValidator implements ValidateProposal {
 		let nativePrice = 0n;
 		if (record.order.kind === OrderKind.SELL) {
 			const p = auctionState.prices.get(proposal.buyToken.toLowerCase());
-			if (!p) return { kind: "reject", reason: "NativePriceUnavailable" };
+			if (!p) return { kind: "reject", reason: "NativePriceUnavailable", simulationRan: false };
 			nativePrice = p;
 		}
 
@@ -309,7 +309,8 @@ export class SimulationValidator implements ValidateProposal {
 			record.order.buyToken,
 		);
 		const surplusPrice = auctionState.prices.get(surplusTkn.toLowerCase());
-		if (!surplusPrice) return { kind: "reject", reason: "NativePriceUnavailable" };
+		if (!surplusPrice)
+			return { kind: "reject", reason: "NativePriceUnavailable", simulationRan: false };
 
 		// Step 3: Gap check — reject if min/quote spread exceeds configured limits
 		const slippageReason = checkProposalSlippage(
@@ -320,7 +321,7 @@ export class SimulationValidator implements ValidateProposal {
 			this.maxSlippageNative,
 		);
 		if (slippageReason) {
-			return { kind: "reject", reason: slippageReason };
+			return { kind: "reject", reason: slippageReason, simulationRan: false };
 		}
 
 		// Independent metadata reads start together so the shared viem client's
@@ -335,6 +336,7 @@ export class SimulationValidator implements ValidateProposal {
 			if (isRevertError(error))
 				return {
 					kind: "simFailed",
+					simulationRan: false,
 					revertReason: extractRevertReasonFromThrown(error) ?? undefined,
 				};
 			logValidationUnavailable(this.logger, proposal, "trampoline-resolution", error);
@@ -350,7 +352,8 @@ export class SimulationValidator implements ValidateProposal {
 			return null;
 		}
 		const trampoline = trampolineResult.value;
-		if (!trampoline) return { kind: "reject", reason: "TrampolineNotFinalized" };
+		if (!trampoline)
+			return { kind: "reject", reason: "TrampolineNotFinalized", simulationRan: false };
 		const authenticator = authenticatorResult.value;
 
 		// Every hinted order must use the resolved router, including its loan gas.
@@ -608,13 +611,13 @@ export class SimulationValidator implements ValidateProposal {
 				);
 			}
 
-			return { kind: "simFailed", simulationFailureParams, revertReason };
+			return { kind: "simFailed", simulationRan: true, simulationFailureParams, revertReason };
 		}
 
 		// Step 9: Parse Executed event — reject if missing
 		const simulationBuyAmount = parseExecutedDelta(call.logs, trampoline);
 		if (simulationBuyAmount === null) {
-			return { kind: "reject", reason: "SimulationMissingExecutedEvent" };
+			return { kind: "reject", reason: "SimulationMissingExecutedEvent", simulationRan: true };
 		}
 
 		const gas = BigInt(call.gasUsed);
@@ -660,7 +663,7 @@ export class SimulationValidator implements ValidateProposal {
 				gas * gasPrice;
 			const adjustedBalance = availableCollateral(escrowBalance, inflightData.bufferBalance);
 			if (siblingExposure + currentExposure > adjustedBalance) {
-				return { kind: "reject", reason: "ExposureCapExceeded" };
+				return { kind: "reject", reason: "ExposureCapExceeded", simulationRan: true };
 			}
 		}
 
@@ -671,7 +674,7 @@ export class SimulationValidator implements ValidateProposal {
 		if (proposal.status === "submitted") {
 			const profitResult = this.profitability(proposalWithSim, record, gas, surplusPrice, gasPrice);
 			if (profitResult === "unprofitable") {
-				return { kind: "reject", reason: "Unprofitable" };
+				return { kind: "reject", reason: "Unprofitable", simulationRan: true };
 			}
 		}
 

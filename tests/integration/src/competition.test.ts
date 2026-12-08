@@ -240,6 +240,7 @@ describe("SolverOutbid", () => {
 		const filledApp = await createTestApp({
 			validator: {
 				validate: async () => ({
+					simulationRan: true,
 					kind: "simFailed" as const,
 					revertReason: "GPv2: order filled",
 				}),
@@ -272,6 +273,7 @@ describe("SolverOutbid", () => {
 		const simFailApp = await createTestApp({
 			validator: {
 				validate: async () => ({
+					simulationRan: true,
 					kind: "simFailed" as const,
 					simulationFailureParams: params,
 					revertReason: "ERC20: insufficient allowance",
@@ -319,7 +321,13 @@ describe("SolverOutbid", () => {
 		"persists bounded simulation reason %# in the permanent log and audit",
 		async (reason, expected) => {
 			const isolated = await createTestApp({
-				validator: { validate: async () => ({ kind: "simFailed" as const, revertReason: reason }) },
+				validator: {
+					validate: async () => ({
+						simulationRan: true,
+						kind: "simFailed" as const,
+						revertReason: reason,
+					}),
+				},
 			});
 			try {
 				const orderUid = `0x${"f4".repeat(56)}` as const;
@@ -350,7 +358,7 @@ describe("SolverOutbid", () => {
 		const orderUid = `0x${"f3".repeat(56)}` as const;
 		const simFailApp = await createTestApp({
 			validator: {
-				validate: async () => ({ kind: "simFailed" as const }),
+				validate: async () => ({ simulationRan: true, kind: "simFailed" as const }),
 			},
 		});
 		try {

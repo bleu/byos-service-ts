@@ -98,7 +98,7 @@ describe("EscrowValidator — floor gate (single proposal)", () => {
 		const verdict = await validatorWith(clientWithBalance(MIN_COLLATERAL - 1n)).validate(
 			submittedProposal(),
 		);
-		expect(verdict).toEqual({ kind: "reject", reason: "InsufficientEscrow" });
+		expect(verdict).toEqual({ kind: "reject", simulationRan: false, reason: "InsufficientEscrow" });
 	});
 
 	it("balance reads are cached within a tick and cleared by beginAuction", async () => {

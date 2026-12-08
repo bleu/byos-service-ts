@@ -68,7 +68,7 @@ export class EscrowValidator implements ValidateProposal {
 
 			// Gate 1: the sub-solver must hold at least MIN_COLLATERAL.
 			if (balance < this.minCollateral) {
-				return { kind: "reject", reason: "InsufficientEscrow" };
+				return { kind: "reject", reason: "InsufficientEscrow", simulationRan: false };
 			}
 
 			return { kind: "accept", simulation: null };
