@@ -7,6 +7,14 @@ export type ExecutedExpectation = Pick<
 	"subSolver" | "orderUidHash" | "minBuyAmount" | "quoteBuyAmount"
 >;
 
+/** Amounts emitted by the Escrow for a confirmed debit. */
+export interface DebitCollection {
+	collectedAmount: bigint;
+	shortfall: bigint;
+}
+
+export type DebitOutcome = ({ status: "succeeded" } & DebitCollection) | "reverted" | null;
+
 /** The chain edge the penalty loop drives — Rust's DebitEscrow trait. */
 export interface DebitEscrow {
 	settlementCost(txHash: Hex): Promise<bigint>;
@@ -19,7 +27,7 @@ export interface DebitEscrow {
 	/** Broadcast previously persisted bytes; callers must never construct a replacement transaction. */
 	broadcastSignedDebit: (rawTransaction: Hex) => Promise<Hex>;
 	/** Returns null while the node cannot yet establish an outcome. */
-	debitOutcome: (hash: Hex) => Promise<"succeeded" | "reverted" | null>;
+	debitOutcome: (hash: Hex, expected: { subSolver: Address; reason: Hex }) => Promise<DebitOutcome>;
 	/** Delivered amount from the sub-solver's own Trampoline; any other emitter is ignored. */
 	readExecutedDelta(txHash: Hex, expected: ExecutedExpectation): Promise<bigint>;
 }

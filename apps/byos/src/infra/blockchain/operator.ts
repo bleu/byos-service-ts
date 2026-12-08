@@ -1,7 +1,7 @@
 import { EscrowAbi, TrampolineAbi, TrampolineFactoryAbi } from "@byos/common";
-import type { Address, Hex, PublicClient, WalletClient } from "viem";
+import type { Address, Hex, PublicClient, TransactionReceipt, WalletClient } from "viem";
 import { decodeEventLog, encodeFunctionData, keccak256 } from "viem";
-import type { ExecutedExpectation } from "../../domain/penalty.js";
+import type { DebitOutcome, ExecutedExpectation } from "../../domain/penalty.js";
 
 const CONFIRMATION_TIMEOUT = 120_000; // 120 seconds
 
@@ -63,13 +63,46 @@ export class EscrowOperator {
 		return this.publicClient.sendRawTransaction({ serializedTransaction: rawTransaction });
 	}
 
-	async debitOutcome(hash: Hex): Promise<"succeeded" | "reverted" | null> {
+	async debitOutcome(
+		hash: Hex,
+		expected: { subSolver: Address; reason: Hex },
+	): Promise<DebitOutcome> {
+		let receipt: TransactionReceipt;
 		try {
-			const receipt = await this.publicClient.getTransactionReceipt({ hash });
-			return receipt.status === "success" ? "succeeded" : "reverted";
+			receipt = await this.publicClient.getTransactionReceipt({ hash });
 		} catch {
 			return null;
 		}
+		if (receipt.status !== "success") return "reverted";
+		const events = [];
+		for (const log of receipt.logs) {
+			if (log.address.toLowerCase() !== this.escrowAddress.toLowerCase()) continue;
+			try {
+				events.push(
+					decodeEventLog({
+						abi: EscrowAbi,
+						eventName: "Debited",
+						data: log.data,
+						topics: log.topics,
+					}).args,
+				);
+			} catch {
+				// Ignore other Escrow events, such as the ERC20 burn's Transfer.
+			}
+		}
+		const [event] = events;
+		if (!event || events.length !== 1) {
+			throw new Error(
+				`Expected one Debited from escrow ${this.escrowAddress} in tx ${hash}, found ${events.length}`,
+			);
+		}
+		if (
+			event._subSolver.toLowerCase() !== expected.subSolver.toLowerCase() ||
+			event._reason.toLowerCase() !== expected.reason.toLowerCase()
+		) {
+			throw new Error(`Debited in tx ${hash} does not match the debit operation`);
+		}
+		return { status: "succeeded", collectedAmount: event._amount, shortfall: event._shortfall };
 	}
 
 	/**

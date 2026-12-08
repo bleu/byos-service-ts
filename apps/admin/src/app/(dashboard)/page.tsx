@@ -53,6 +53,10 @@ export default async function OverviewPage({
         <StatCard label="Non-settlement debited" value={stats.nonSettlementDebitedCount} />
       </div>
 
+      <div className="grid grid-cols-4 gap-3">
+        <StatCard label="Debit shortfall absorbed" value={formatNativeAmount(stats.debitShortfallWei)} />
+      </div>
+
       {/* Rejection breakdown */}
       {stats.rejectionBreakdown.length > 0 && (
         <div className="bg-surface border border-line rounded">
@@ -167,7 +171,7 @@ function FunnelBar({
 
 // --- Stat cards ---
 
-function StatCard({ label, value, sub }: { label: string; value: number; sub?: string }) {
+function StatCard({ label, value, sub }: { label: string; value: number | string; sub?: string }) {
   return (
     <div className="bg-surface border border-line rounded p-4">
       <div className="text-[10px] uppercase tracking-widest text-dim font-medium mb-2">{label}</div>

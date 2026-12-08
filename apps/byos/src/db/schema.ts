@@ -40,6 +40,8 @@ export const debitOperations = pgTable(
 		sourceId: text("source_id").notNull(),
 		subSolver: text("sub_solver").notNull(),
 		amount: text().notNull(),
+		collectedAmount: text("collected_amount"),
+		shortfall: text(),
 		reason: text().notNull(),
 		status: text().notNull().default("pending"),
 		leaseOwner: text("lease_owner"),

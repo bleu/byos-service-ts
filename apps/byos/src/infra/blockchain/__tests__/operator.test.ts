@@ -100,6 +100,7 @@ function fakeNode(opts?: {
 	debitSucceeds?: boolean;
 	nullReceipts?: boolean;
 	settlementLogs?: RpcLog[];
+	debitLogs?: RpcLog[];
 	settlementSucceeds?: boolean;
 }) {
 	const sent: { raw: Hex | null } = { raw: null };
@@ -172,7 +173,13 @@ function fakeNode(opts?: {
 						opts?.settlementLogs,
 					);
 				}
-				return receiptBody(DEBIT_TX, 50_000n, 1_000_000_000n, opts?.debitSucceeds !== false);
+				return receiptBody(
+					DEBIT_TX,
+					50_000n,
+					1_000_000_000n,
+					opts?.debitSucceeds !== false,
+					opts?.debitLogs,
+				);
 			}
 			default:
 				throw new Error(`unexpected RPC method ${method}`);
@@ -281,5 +288,66 @@ describe("EscrowOperator.readExecutedDelta", () => {
 		await expect(
 			read({ settlementLogs: [executedLog(TRAMPOLINE, 995n)], settlementSucceeds: false }),
 		).rejects.toThrow(/did not succeed/);
+	});
+});
+
+function debitedLog(
+	emitter: Address,
+	amount: bigint,
+	shortfall: bigint,
+	subSolver: Address = SUB_SOLVER,
+	reason: Hex = SETTLEMENT_TX,
+): RpcLog {
+	return {
+		address: emitter,
+		topics: encodeEventTopics({
+			abi: EscrowAbi,
+			eventName: "Debited",
+			args: { _subSolver: subSolver },
+		}) as Hex[],
+		data: encodeAbiParameters(
+			[{ type: "uint256" }, { type: "uint256" }, { type: "bytes32" }],
+			[amount, shortfall, reason],
+		),
+	};
+}
+
+describe("EscrowOperator.debitOutcome", () => {
+	const expected = { subSolver: SUB_SOLVER as Address, reason: SETTLEMENT_TX };
+	const read = (opts: Parameters<typeof fakeNode>[0]) =>
+		operatorAt(fakeNode(opts).transport).debitOutcome(DEBIT_TX, expected);
+	it.each([
+		[DEBIT_AMOUNT, 0n],
+		[1n, DEBIT_AMOUNT - 1n],
+	])("reads collected %s and shortfall %s from Escrow", async (amount, shortfall) => {
+		await expect(read({ debitLogs: [debitedLog(ESCROW, amount, shortfall)] })).resolves.toEqual({
+			status: "succeeded",
+			collectedAmount: amount,
+			shortfall,
+		});
+	});
+	it("ignores another emitter's Debited event", async () => {
+		await expect(
+			read({ debitLogs: [debitedLog(ROUTE_CONTRACT, 99n, 0n), debitedLog(ESCROW, 1n, 9n)] }),
+		).resolves.toEqual({ status: "succeeded", collectedAmount: 1n, shortfall: 9n });
+	});
+	it.each([
+		{ logs: [] },
+		{ logs: [debitedLog(ROUTE_CONTRACT, 1n, 0n)] },
+		{ logs: [debitedLog(ESCROW, 1n, 0n), debitedLog(ESCROW, 1n, 0n)] },
+	])("rejects missing or duplicate Escrow events", async ({ logs }) => {
+		await expect(read({ debitLogs: logs })).rejects.toThrow(/Expected one Debited/);
+	});
+	it.each([
+		debitedLog(ESCROW, 1n, 0n, ROUTE_CONTRACT),
+		debitedLog(ESCROW, 1n, 0n, SUB_SOLVER, ORDER_UID_HASH),
+	])("rejects events for another operation", async (log) => {
+		await expect(read({ debitLogs: [log] })).rejects.toThrow(/does not match/);
+	});
+	it("returns null for an unavailable receipt", async () => {
+		await expect(read({ nullReceipts: true })).resolves.toBeNull();
+	});
+	it("returns reverted for a failed transaction", async () => {
+		await expect(read({ debitSucceeds: false })).resolves.toBe("reverted");
 	});
 });

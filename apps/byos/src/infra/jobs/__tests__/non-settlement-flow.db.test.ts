@@ -96,7 +96,10 @@ function worker() {
 			broadcast = true;
 			return hash;
 		}),
-		debitOutcome: async () => (broadcast ? "succeeded" : null),
+		debitOutcome: async () =>
+			broadcast
+				? { status: "succeeded", collectedAmount: cancellationAmount, shortfall: 0n }
+				: null,
 		settlementCost: async () => 0n,
 		readExecutedDelta: async () => 0n,
 	};
@@ -265,7 +268,11 @@ describe("durable non-settlement execution", () => {
 		await runNonSettlementDebits(w.config, new Map());
 		expect(w.sign).toHaveBeenCalledTimes(1);
 		const successor = worker();
-		successor.config.operator.debitOutcome = async () => "succeeded";
+		successor.config.operator.debitOutcome = async () => ({
+			status: "succeeded",
+			collectedAmount: cancellationAmount,
+			shortfall: 0n,
+		});
 		await runNonSettlementDebits(successor.config, new Map());
 		expect(successor.sign).not.toHaveBeenCalled();
 		const attempt = await attemptFor(id);
@@ -370,7 +377,11 @@ describe("non-settlement finalization and legacy protection", () => {
 			.set({ leaseExpiresAt: sql`now() - interval '1 second'` })
 			.where(eq(debitOperations.sourceId, `attempt:${(await attemptFor(id)).id}`));
 		const second = worker();
-		second.config.operator.debitOutcome = async () => "succeeded";
+		second.config.operator.debitOutcome = async () => ({
+			status: "succeeded",
+			collectedAmount: cancellationAmount,
+			shortfall: 0n,
+		});
 		await runNonSettlementDebits(second.config, new Map());
 		expect(second.sign).not.toHaveBeenCalled();
 		expect((await attemptFor(id)).status).toBe("debited");
