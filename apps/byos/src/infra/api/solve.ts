@@ -33,6 +33,7 @@ import {
 } from "./types.js";
 
 export interface SolveConfig {
+	chainId?: number;
 	minCollateral?: bigint;
 	collateralRatioBps?: bigint;
 	db: Db;
@@ -190,7 +191,7 @@ export function createSolveRoute(config: SolveConfig) {
 
 		for (const order of auction.orders) {
 			// Also exclude cached candidates validated before this policy was deployed.
-			if (isSameAssetOrder(order)) continue;
+			if (isSameAssetOrder(order, config.chainId)) continue;
 			// Guard cached candidates too: general Atomic Bundles are not supported yet.
 			if (order.wrappers?.length) continue;
 			const candidates =

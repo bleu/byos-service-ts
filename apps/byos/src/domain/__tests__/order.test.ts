@@ -1,4 +1,10 @@
-import { type CowOrder, OrderKind, OrderStatus, SigningScheme } from "@byos/common";
+import {
+	BUY_ETH_ADDRESS,
+	type CowOrder,
+	OrderKind,
+	OrderStatus,
+	SigningScheme,
+} from "@byos/common";
 import { describe, expect, it } from "vitest";
 import { checkEnvelope, checkProposalSlippage, type OrderRecord } from "../order.js";
 import type { Proposal } from "../proposal.js";
@@ -361,4 +367,46 @@ describe("same-asset order rejection", () => {
 			}
 		},
 	);
+});
+
+const WETH = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2";
+const WBNB = "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c";
+describe("native and wrapped-native order rejection", () => {
+	it.each([
+		[1, WETH],
+		[31337, WETH],
+		[56, WBNB],
+	])("rejects both directions on chain %s", (chainId, wrapped) => {
+		for (const [sellToken, buyToken] of [
+			[wrapped, BUY_ETH_ADDRESS],
+			[BUY_ETH_ADDRESS, wrapped],
+		] as const) {
+			for (const kind of [OrderKind.SELL, OrderKind.BUY]) {
+				for (const partiallyFillable of [false, true]) {
+					const order = {
+						...sampleOrder(),
+						sellToken: sellToken.toLowerCase() as `0x${string}`,
+						buyToken: buyToken as `0x${string}`,
+						kind,
+						partiallyFillable,
+					};
+					expect(checkEnvelope(sampleRecord({ order }), matchingProposal(order), chainId)).toBe(
+						"NoSameAssetOrders",
+					);
+				}
+			}
+		}
+	});
+	it("keeps native buys of a different asset supported", () => {
+		const order = { ...sampleOrder(), buyToken: BUY_ETH_ADDRESS as `0x${string}` };
+		expect(checkEnvelope(sampleRecord({ order }), matchingProposal(order), 1)).toBeNull();
+	});
+	it("does not treat another chain's wrapped token as native", () => {
+		const order = {
+			...sampleOrder(),
+			sellToken: WBNB as `0x${string}`,
+			buyToken: BUY_ETH_ADDRESS as `0x${string}`,
+		};
+		expect(checkEnvelope(sampleRecord({ order }), matchingProposal(order), 1)).toBeNull();
+	});
 });

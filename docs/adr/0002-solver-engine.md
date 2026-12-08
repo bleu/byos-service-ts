@@ -91,14 +91,15 @@ The path is: receive auction, indexed DB read (~1ms), pre-filter (microseconds),
 
 ### Why same-asset orders are rejected
 
-BYOS's solution price map is keyed by token address. A single-order bid with the
-same sell and buy token cannot represent independent sell-side and buy-side
-clearing prices in that map. Reject these orders with `NoSameAssetOrders` during
-envelope validation, before price requirements or simulation, and skip them in
-`/solve` even if a candidate was cached before the restriction was deployed.
-Address comparison is case-insensitive and includes same-asset hook orders.
+Spec: docs/shared/design-document.md#simulation
 
-This narrows the shared specification's current same-token hook-order support
-(`design-document.md#order-flow`); that specification needs alignment with this
-service policy. This decision does not change what the Trampoline contract can
-execute. Different addresses are not classified as the same asset here.
+BYOS's solution price map is keyed by the driver's canonical token address.
+Same-asset orders cannot represent independent sell-side and buy-side clearing
+prices, so accepting them can make settlement buffers cover a payout the route
+did not deliver. Rejecting them also at selection protects against candidates
+cached before deployment. Native and wrapped native must compare as one asset
+in either direction, using the chain's wrapped-token registry; comparing literal
+addresses alone misses native-marker orders. Hooks do not remove this risk.
+
+The Trampoline's ability to execute equal-address routes is unchanged. Its
+route-output floor alone does not establish that BYOS's encoded payout is safe.

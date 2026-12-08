@@ -1,3 +1,4 @@
+import { BUY_ETH_ADDRESS } from "@byos/common";
 import { Hono } from "hono";
 import type { Address, Hex } from "viem";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -92,6 +93,7 @@ function createSolveApp(candidateStore: CandidateStore) {
 	return new Hono().route(
 		"/",
 		createSolveRoute({
+			chainId: 1,
 			db: ctx.db,
 			candidateStore,
 			validator: {
@@ -228,3 +230,20 @@ describe("/solve same-asset order policy", () => {
 		expect(json.solutions).toEqual([]);
 	});
 });
+
+it.each([false, true])(
+	"skips cached native/wrapped-native candidates (reverse=%s)",
+	async (reverse) => {
+		const weth = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2";
+		const sellToken = reverse ? BUY_ETH_ADDRESS : weth;
+		const buyToken = reverse ? weth : BUY_ETH_ADDRESS;
+		const candidateStore = new CandidateStore();
+		candidateStore.add(
+			sampleCandidate({ sellToken: sellToken as Address, buyToken: buyToken as Address }),
+		);
+		const auction = buildAuction();
+		Object.assign(auction.orders[0]!, { sellToken, buyToken });
+		const json = await postSolve(createSolveApp(candidateStore), auction);
+		expect(json.solutions).toEqual([]);
+	},
+);

@@ -1711,3 +1711,22 @@ describe("SimulationValidator same-asset orders", () => {
 		},
 	);
 });
+
+it.each([false, true])(
+	"rejects native/wrapped-native before simulation (reverse=%s)",
+	async (reverse) => {
+		const weth = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2" as Address;
+		const sellToken = reverse ? (BUY_ETH_ADDRESS as Address) : weth;
+		const buyToken = reverse ? weth : (BUY_ETH_ADDRESS as Address);
+		const proposal = { ...submittedProposal(), sellToken, buyToken };
+		setupAuctionState(sampleRecord(sampleOrder({ sellToken, buyToken })), new Map());
+		const node = fakeNode({ chainId: 1 });
+		expect(await validatorAt(node).validate(proposal)).toEqual({
+			kind: "reject",
+			reason: "NoSameAssetOrders",
+		});
+		expect(node.counts).toEqual({ addressOf: 0, simulateV1: 0 });
+		expect(node.traceCalls).toEqual([]);
+		expect(node.estimateCalls).toEqual([]);
+	},
+);

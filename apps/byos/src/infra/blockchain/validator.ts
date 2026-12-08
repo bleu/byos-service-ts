@@ -283,7 +283,7 @@ export class SimulationValidator implements ValidateProposal {
 		}
 
 		// Step 2: Check envelope validity
-		const envelopeReason = checkEnvelope(record, proposal);
+		const envelopeReason = checkEnvelope(record, proposal, this.publicClient.chain?.id);
 		if (envelopeReason) {
 			return { kind: "reject", reason: envelopeReason };
 		}

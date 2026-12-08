@@ -108,7 +108,7 @@ export const RejectionReason = {
 	InsufficientEscrow: "InsufficientEscrow",
 	ExposureCapExceeded: "ExposureCapExceeded",
 	UnsupportedOrder: "UnsupportedOrder",
-	/** The order sells and buys the same token address. */
+	/** The order sells and buys the same asset, including native/wrapped native. */
 	NoSameAssetOrders: "NoSameAssetOrders",
 	AmountMismatch: "AmountMismatch",
 	TokenMismatch: "TokenMismatch",
