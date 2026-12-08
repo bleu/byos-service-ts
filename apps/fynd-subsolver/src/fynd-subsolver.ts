@@ -8,6 +8,7 @@ import {
 	type OrderFilter,
 	prioritizeCandidates,
 	type RequestBudget,
+	type RouteBidder,
 	randomNonce,
 	streamQuotes,
 } from "@byos/subsolver-core";
@@ -44,6 +45,7 @@ export class FyndSubsolver {
 		private readonly logger: pino.Logger,
 		private readonly budget: RequestBudget,
 		private readonly orderFilter: OrderFilter,
+		private readonly bidRoute: RouteBidder,
 	) {}
 
 	/** Refreshes proposal state; overlapping cycles share one in-progress read. */
@@ -176,20 +178,31 @@ export class FyndSubsolver {
 						"Fynd route found",
 					);
 					if (stopped || Date.now() < this.retryAtMs) return;
+					const validUntil =
+						BigInt(Math.floor(Date.now() / 1000)) + BigInt(this.config.proposalTtlSeconds);
+					const bid = await this.bidRoute(
+						{
+							...order,
+							sellAmount: result.order.remainingSell,
+							buyAmount: result.order.scaledLimitBuy,
+						},
+						result.route,
+						validUntil,
+					);
+					if (!bid || stopped || Date.now() < this.retryAtMs) return;
 					if (!this.budget.consumeSubmission()) {
 						stopped = true;
 						this.logger.info("BYOS submission budget reserved for proposal state reads");
 						return;
 					}
 					try {
-						const validUntil = now + BigInt(this.config.proposalTtlSeconds);
 						const proposal = await buildProposalFromRoute(
 							{
 								...order,
 								sellAmount: result.order.remainingSell,
 								buyAmount: result.order.scaledLimitBuy,
 							},
-							result.route,
+							bid,
 							validUntil,
 							randomNonce(),
 							this.domain,
@@ -229,6 +242,7 @@ export class FyndSubsolver {
 					}
 				},
 				this.config.fyndQuoteConcurrency,
+				this.config.significantNativeTokenWei,
 			);
 		} finally {
 			for (const uid of uids) this.inFlight.delete(uid);

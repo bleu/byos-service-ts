@@ -1,6 +1,7 @@
 import type { Address, Hex } from "viem";
 import { parseEther } from "viem";
 import type { OrderbookOrder } from "./orderbook-client.js";
+import { simulationContext } from "./route-bidder.js";
 
 const NATIVE_PRICE_SCALE = parseEther("1");
 
@@ -17,6 +18,10 @@ function nativeValue(amount: bigint, referencePrice: string | null | undefined):
 function isOrdersPayload(body: unknown): body is {
 	orders: {
 		uid: string;
+		preInteractions?: { target: string; value: string; callData: string }[];
+		postInteractions?: { target: string; value: string; callData: string }[];
+		flashloanHint?: unknown;
+		wrappers?: unknown[];
 		sellToken: string;
 		buyToken: string;
 		sellAmount: string;
@@ -67,6 +72,7 @@ export class SolveOrderbookClient {
 				);
 				orders.push({
 					uid: o.uid as Hex,
+					...simulationContext(o),
 					sellToken: o.sellToken as Address,
 					buyToken: o.buyToken as Address,
 					sellAmount: BigInt(o.sellAmount),

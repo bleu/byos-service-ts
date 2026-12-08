@@ -24,6 +24,7 @@ export {
 } from "./proposal.js";
 export {
 	type CandidateOrder,
+	DEFAULT_SIGNIFICANT_NATIVE_TOKEN_WEI,
 	type ProviderRoute,
 	type QuoteResult,
 	quoteBatch,
@@ -31,6 +32,7 @@ export {
 	streamQuotes,
 } from "./provider.js";
 export { RequestBudget } from "./request-budget.js";
+export { createRouteBidder, presignedSimulationOrder, type RouteBidder } from "./route-bidder.js";
 export { DEFAULT_CORRELATED_SLIPPAGE_BPS, selectSlippageBps } from "./slippage.js";
 export { createSolveApp } from "./solve-app.js";
 export { SolveOrderbookClient } from "./solve-orderbook-client.js";
