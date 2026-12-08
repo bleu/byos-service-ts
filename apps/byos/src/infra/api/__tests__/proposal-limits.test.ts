@@ -1,7 +1,10 @@
+import { request } from "node:http";
+import { serve } from "@hono/node-server";
 import { describe, expect, it, vi } from "vitest";
 import { parseConfig, proposalLimitsFromConfig } from "../../../config.js";
 import { CandidateStore } from "../../candidate-store.js";
 import { createPublicApp, type PublicAppContext } from "../index.js";
+import { DEFAULT_PROPOSAL_PAYLOAD_LIMITS } from "../proposal-limits.js";
 
 const interaction = {
 	target: "0x1111111111111111111111111111111111111111",
@@ -131,5 +134,115 @@ describe("proposal payload limits", () => {
 			body: JSON.stringify({ ...proposal, interactions }),
 		});
 		expect(await res.json()).toMatchObject({ kind: "SignatureRecoveryFailed" });
+	});
+});
+
+/** Exercise the production Node adapter rather than Hono's in-process Request. */
+async function withHttpServer(
+	run: (url: string, validate: ReturnType<typeof vi.fn>) => Promise<void>,
+) {
+	const { app, validate } = testApp({ ...DEFAULT_PROPOSAL_PAYLOAD_LIMITS, bodyBytes: 1024 });
+	let server: ReturnType<typeof serve>;
+	const url = await new Promise<string>((resolve) => {
+		server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 }, (info) =>
+			resolve(`http://127.0.0.1:${info.port}`),
+		);
+	});
+	try {
+		await run(url, validate);
+	} finally {
+		await new Promise<void>((resolve, reject) => {
+			server.close((err) => (err ? reject(err) : resolve()));
+			if ("closeAllConnections" in server) server.closeAllConnections();
+		});
+	}
+}
+
+describe("proposal limits over HTTP", () => {
+	it("rejects a chunked body before the sender finishes and continues serving requests", async () => {
+		await withHttpServer(async (url, validate) => {
+			const response = await new Promise<{
+				status: number | undefined;
+				body: string;
+				requestEnded: boolean;
+			}>((resolve, reject) => {
+				const req = request(
+					`${url}/proposals`,
+					{ method: "POST", headers: { "Transfer-Encoding": "chunked" } },
+					(res) => {
+						let body = "";
+						res.setEncoding("utf8");
+						res.on("data", (chunk: string) => {
+							body += chunk;
+						});
+						res.on("error", reject);
+						res.on("end", () => {
+							resolve({ status: res.statusCode, body, requestEnded: req.writableEnded });
+							req.end();
+						});
+					},
+				);
+				req.on("error", reject);
+				req.setTimeout(2000, () =>
+					req.destroy(new Error("server did not reject oversized stream")),
+				);
+				req.write(Buffer.alloc(512, 32));
+				req.write(Buffer.alloc(513, 32));
+				// Deliberately do not call end: the limit must not wait for EOF.
+			});
+			expect(response.status).toBe(413);
+			expect(JSON.parse(response.body)).toMatchObject({ kind: "PayloadTooLarge" });
+			expect(response.requestEnded).toBe(false);
+			expect(validate).not.toHaveBeenCalled();
+			expect((await fetch(`${url}/healthz`)).status).toBe(200);
+			const following = await fetch(`${url}/proposals`, { method: "POST", body: "{" });
+			expect(following.status).toBe(400);
+			expect(await following.json()).toMatchObject({ kind: "BadRequest" });
+		});
+	});
+
+	it("rejects an oversized Content-Length before reading the body", async () => {
+		await withHttpServer(async (url, validate) => {
+			const status = await new Promise<number | undefined>((resolve, reject) => {
+				const req = request(
+					`${url}/proposals`,
+					{ method: "POST", headers: { "Content-Length": "1025" } },
+					(res) => {
+						res.resume();
+						res.on("end", () => {
+							resolve(res.statusCode);
+							req.end();
+						});
+						res.on("error", reject);
+					},
+				);
+				req.on("error", reject);
+				req.setTimeout(2000, () => req.destroy(new Error("server waited for oversized body")));
+				req.flushHeaders();
+			});
+			expect(status).toBe(413);
+			expect(validate).not.toHaveBeenCalled();
+		});
+	});
+
+	it("accepts the exact byte boundary for parsing and counts UTF-8 bytes", async () => {
+		await withHttpServer(async (url, validate) => {
+			const atLimit = await fetch(`${url}/proposals`, {
+				method: "POST",
+				body: `${" ".repeat(1023)}{`,
+			});
+			expect(atLimit.status).toBe(400);
+			expect(await atLimit.json()).toMatchObject({
+				kind: "BadRequest",
+				description: "Malformed JSON",
+			});
+			const multibyte = await fetch(`${url}/proposals`, {
+				method: "POST",
+				body: JSON.stringify("é".repeat(512)),
+			});
+			expect(multibyte.status).toBe(413);
+			expect(await multibyte.json()).toMatchObject({ kind: "PayloadTooLarge" });
+			expect(validate).not.toHaveBeenCalled();
+		});
 	});
 });
