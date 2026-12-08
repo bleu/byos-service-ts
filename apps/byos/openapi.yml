@@ -139,6 +139,15 @@ paths:
         `TrampolineNotFinalized`; retry after deployment finalizes. RPCs must
         support `eth_getCode` with the `finalized` block tag.
 
+        Ingestion limits are deployment-configurable: request bodies default to
+        256 KiB (`MAX_PROPOSAL_BODY_BYTES`), routes to 32 interactions
+        (`MAX_PROPOSAL_INTERACTIONS`), calldata to 16 KiB per interaction
+        (`MAX_INTERACTION_CALLDATA_BYTES`) and 64 KiB across the route
+        (`MAX_PROPOSAL_CALLDATA_BYTES`). Calldata limits count decoded bytes.
+        Decimal uint256 fields allow at most `MAX_PROPOSAL_U256_DIGITS` digits
+        (default and maximum 78). Body limits are enforced before JSON parsing;
+        field limits are checked before schema validation and signature hashing.
+
         Proposals are immutable — there is no update operation. Multiple
         alternatives for the same order may coexist. A new `POST` does not
         cancel older alternatives; withdraw a specific candidate with a signed
@@ -169,6 +178,12 @@ paths:
             (`noActiveAuction`), the order UID not in the current auction
             (`unknownOrder`), or validation failed (`ProposalRejected` —
             check the `reason` field for the typed rejection reason).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: Request body exceeds MAX_PROPOSAL_BODY_BYTES (`PayloadTooLarge`).
           content:
             application/json:
               schema:
@@ -494,7 +509,8 @@ components:
       type: string
       pattern: "^(0x)?[0-9a-fA-F]{112}$"
     U256:
-      description: A 256-bit unsigned integer as a decimal string.
+      description: A 256-bit unsigned integer as a decimal string, at most 78 digits.
+      maxLength: 78
       type: string
       pattern: "^[0-9]+$"
       example: "1000000000000000000"
@@ -1065,6 +1081,7 @@ components:
             - ProposalNotFound
             - ProposalNotCancellable
             - BadRequest
+            - PayloadTooLarge
             - RateLimited
             - Internal
             - ServiceUnavailable

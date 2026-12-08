@@ -1,6 +1,10 @@
 import { isSupportedEvmChain } from "@byos/common";
 import { z } from "zod";
 import type { RateLimitSettings } from "./infra/api/index.js";
+import {
+	DEFAULT_PROPOSAL_PAYLOAD_LIMITS,
+	type ProposalPayloadLimits,
+} from "./infra/api/proposal-limits.js";
 
 const addressPattern = /^0x[0-9a-fA-F]{40}$/;
 
@@ -106,6 +110,38 @@ export const configSchema = z.object({
 	// Concurrency
 	/** DB connection pool size. */
 	VALIDATION_CONCURRENCY: z.coerce.number().int().positive().default(50),
+
+	// Proposal payload limits (bytes are decoded bytes for calldata).
+	MAX_PROPOSAL_BODY_BYTES: z.coerce
+		.number()
+		.int()
+		.positive()
+		.max(Number.MAX_SAFE_INTEGER)
+		.default(DEFAULT_PROPOSAL_PAYLOAD_LIMITS.bodyBytes),
+	MAX_PROPOSAL_INTERACTIONS: z.coerce
+		.number()
+		.int()
+		.positive()
+		.max(Number.MAX_SAFE_INTEGER)
+		.default(DEFAULT_PROPOSAL_PAYLOAD_LIMITS.interactions),
+	MAX_INTERACTION_CALLDATA_BYTES: z.coerce
+		.number()
+		.int()
+		.positive()
+		.max(Number.MAX_SAFE_INTEGER)
+		.default(DEFAULT_PROPOSAL_PAYLOAD_LIMITS.callDataBytes),
+	MAX_PROPOSAL_CALLDATA_BYTES: z.coerce
+		.number()
+		.int()
+		.positive()
+		.max(Number.MAX_SAFE_INTEGER)
+		.default(DEFAULT_PROPOSAL_PAYLOAD_LIMITS.totalCallDataBytes),
+	MAX_PROPOSAL_U256_DIGITS: z.coerce
+		.number()
+		.int()
+		.positive()
+		.max(78)
+		.default(DEFAULT_PROPOSAL_PAYLOAD_LIMITS.u256Digits),
 
 	// Timing
 	PENALTY_INTERVAL_SECS: z.coerce.number().default(12),
@@ -240,5 +276,15 @@ export function rateLimitsFromConfig(config: Config, floorWei: bigint): RateLimi
 			maxRate: config.RATE_MAX_PER_WINDOW,
 		},
 		floorWei,
+	};
+}
+
+export function proposalLimitsFromConfig(config: Config): ProposalPayloadLimits {
+	return {
+		bodyBytes: config.MAX_PROPOSAL_BODY_BYTES,
+		interactions: config.MAX_PROPOSAL_INTERACTIONS,
+		callDataBytes: config.MAX_INTERACTION_CALLDATA_BYTES,
+		totalCallDataBytes: config.MAX_PROPOSAL_CALLDATA_BYTES,
+		u256Digits: config.MAX_PROPOSAL_U256_DIGITS,
 	};
 }

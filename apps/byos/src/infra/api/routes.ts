@@ -31,8 +31,15 @@ import {
 } from "./dto.js";
 import { AppError, Kind } from "./error.js";
 import { enforceSignerLimit, extractSignature, type SignerLimitConfig } from "./middleware.js";
+import {
+	DEFAULT_PROPOSAL_PAYLOAD_LIMITS,
+	enforceProposalPayloadLimits,
+	type ProposalPayloadLimits,
+	readProposalJson,
+} from "./proposal-limits.js";
 
 export interface RoutesConfig {
+	proposalLimits?: ProposalPayloadLimits;
 	db: Db;
 	chainId: number;
 	trampolineFactory: Address;
@@ -98,7 +105,9 @@ export function createPublicRoutes(config: RoutesConfig) {
 
 	// POST /proposals — Create proposal
 	app.post("/proposals", async (c) => {
-		const rawBody = await c.req.json();
+		const payloadLimits = config.proposalLimits ?? DEFAULT_PROPOSAL_PAYLOAD_LIMITS;
+		const rawBody = await readProposalJson(c, payloadLimits.bodyBytes);
+		enforceProposalPayloadLimits(rawBody, payloadLimits);
 		const parseResult = createProposalRequestSchema.safeParse(rawBody);
 		if (!parseResult.success) {
 			// Per-field description, as Rust's edge parsers report.
@@ -107,23 +116,6 @@ export function createPublicRoutes(config: RoutesConfig) {
 		}
 
 		const body = parseResult.data;
-
-		// The schema pins the hex grammar. For EOA signers (no subSolverAddress)
-		// the signature must be exactly 65 bytes, as in Rust's Signature::try_from.
-		// For contract signers the EIP-1271 contract decides validity, so we only
-		// enforce a generous upper bound (4096 bytes) to prevent abuse.
-		const signatureDigits = body.signature.startsWith("0x")
-			? body.signature.length - 2
-			: body.signature.length;
-		if (body.subSolverAddress === undefined) {
-			if (signatureDigits !== 130) {
-				throw new AppError(Kind.InvalidSignature);
-			}
-		} else {
-			if (signatureDigits === 0 || signatureDigits > 8192) {
-				throw new AppError(Kind.InvalidSignature);
-			}
-		}
 
 		let parsed: ReturnType<typeof parseCreateProposalRequest>;
 		try {

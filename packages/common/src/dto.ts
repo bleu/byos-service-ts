@@ -10,14 +10,22 @@ const U256_MAX = 2n ** 256n - 1n;
 
 export const u256String = z
 	.string()
+	.max(78, "expected at most 78 decimal digits")
 	.regex(/^\d*$/, "expected a decimal string")
 	// zod v3 still runs refinements when the regex failed, so guard again
 	// before BigInt, which throws on non-decimal input.
-	.refine((s) => !/^\d*$/.test(s) || BigInt(s || "0") <= U256_MAX, "value past U256 maximum");
+	.refine(
+		(s) => s.length > 78 || !/^\d*$/.test(s) || BigInt(s || "0") <= U256_MAX,
+		"value past U256 maximum",
+	);
 
 export const hexString = z
 	.string()
-	.regex(/^(0x)?([0-9a-fA-F]{2})*$/, "expected an even number of hex digits");
+	.regex(/^(0x)?[0-9a-fA-F]*$/, "expected hex digits")
+	.refine(
+		(s) => (s.length - (s.startsWith("0x") ? 2 : 0)) % 2 === 0,
+		"expected an even number of hex digits",
+	);
 
 // --- Interaction ---
 
