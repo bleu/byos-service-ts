@@ -73,7 +73,7 @@ HTTP 429 stops further submissions until the retry window.
 
 Up to three routes are ranked by advertised output after provider fees and
 simulated before signing their final proposals. Failed simulations are skipped.
-The shared simulator runs at most four requests concurrently across overlapping
+The shared simulator runs at most `SIMULATION_CONCURRENCY` simulations (default 32) across overlapping
 cycles, uses a dummy submitter, and temporarily authorizes a synthetic presigned
 trade owned by the user. Only authenticator, Escrow role, and settlement
 presignature state are overridden. Token balances and VaultRelayer approvals

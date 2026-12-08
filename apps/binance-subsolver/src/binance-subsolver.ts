@@ -31,6 +31,8 @@ type Orderbook = Pick<import("@byos/subsolver-core").OrderbookClient, "solvableO
 
 class BinanceProvider implements RouteProvider {
 	readonly name = "binance";
+	private active = 0;
+	private readonly waiting: Array<() => void> = [];
 
 	constructor(
 		private readonly client: BinanceClient,
@@ -38,20 +40,31 @@ class BinanceProvider implements RouteProvider {
 		private readonly settlement: Address,
 		private readonly config: Pick<
 			Config,
-			"chainId" | "binanceSlippageBps" | "correlatedSlippageBps"
+			| "chainId"
+			| "binanceSlippageBps"
+			| "correlatedSlippageBps"
+			| "significantNativeTokenWei"
+			| "binanceQuoteConcurrency"
 		>,
 		private readonly buyTokenSweep?: BuyTokenSweep,
 	) {}
 
 	async quote(order: CandidateOrder): Promise<ProviderRoute | null> {
-		return (await this.findRoutes(order, 1))[0] ?? null;
+		return (await this.quoteMany(order))[0] ?? null;
 	}
 
 	async quoteMany(order: CandidateOrder): Promise<ProviderRoute[]> {
-		return this.findRoutes(order, 3);
+		const routes: ProviderRoute[] = [];
+		await this.streamRoutes(order, async (route) => {
+			routes.push(route);
+		});
+		return routes;
 	}
 
-	private async findRoutes(order: CandidateOrder, limit: number): Promise<ProviderRoute[]> {
+	async streamRoutes(
+		order: CandidateOrder,
+		onRoute: (route: ProviderRoute) => Promise<void>,
+	): Promise<void> {
 		const slippageBps = selectSlippageBps({
 			chainId: this.config.chainId,
 			sellToken: order.sellToken,
@@ -66,88 +79,108 @@ class BinanceProvider implements RouteProvider {
 			this.trampoline,
 			slippageBps,
 		);
-		if (quotes.length === 0) return [];
-
-		// Build independently: a vendor failure must not discard another route.
-		const built = await Promise.allSettled(
-			quotes.map(async (quote) => ({
-				quote,
-				swapTx: await this.client.buildSwap(
-					quote.quoteId,
-					order.sellToken,
-					order.buyToken,
-					order.remainingSell,
-					this.trampoline,
-					slippageBps,
-				),
-			})),
-		);
-		const pairs = built.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
-		pairs.sort((a, b) => {
-			const left = BigInt(a.quote.toTokenAmount);
-			const right = BigInt(b.quote.toTokenAmount);
-			return left === right ? 0 : left > right ? -1 : 1;
-		});
-		const routes: ProviderRoute[] = [];
+		const quoteIds = new Set<string>();
+		const ranked = quotes
+			.filter((quote) => {
+				if (quoteIds.has(quote.quoteId)) return false;
+				quoteIds.add(quote.quoteId);
+				return true;
+			})
+			.sort((a, b) => {
+				const left = BigInt(a.toTokenAmount);
+				const right = BigInt(b.toTokenAmount);
+				return left === right ? 0 : left > right ? -1 : 1;
+			});
+		const selected =
+			(order.nativeSellValue ?? 0n) < this.config.significantNativeTokenWei
+				? ranked.slice(0, 2)
+				: ranked;
 		const seen = new Set<string>();
-		for (const { quote, swapTx } of pairs) {
-			if (BigInt(swapTx.minReceiveAmount) < order.scaledLimitBuy) continue;
-			const key = `${quote.approveTarget.toLowerCase()}:${swapTx.to.toLowerCase()}:${swapTx.value}:${swapTx.data.toLowerCase()}:${swapTx.minReceiveAmount}`;
-			if (seen.has(key)) continue;
-			seen.add(key);
+		const completed = await Promise.allSettled(
+			selected.map(async (quote) => {
+				// Shared across cycles. Hold the slot through downstream processing
+				// so completed builds cannot flood simulation or proposal submission.
+				if (this.active >= this.config.binanceQuoteConcurrency) {
+					await new Promise<void>((resolve) => this.waiting.push(resolve));
+				} else this.active++;
+				try {
+					let swapTx: Awaited<ReturnType<BinanceClient["buildSwap"]>>;
+					try {
+						swapTx = await this.client.buildSwap(
+							quote.quoteId,
+							order.sellToken,
+							order.buyToken,
+							order.remainingSell,
+							this.trampoline,
+							slippageBps,
+						);
+					} catch {
+						return; // One failed build must not suppress another alternative.
+					}
+					if (BigInt(swapTx.minReceiveAmount) < order.scaledLimitBuy) return;
+					const key = `${quote.approveTarget.toLowerCase()}:${swapTx.to.toLowerCase()}:${swapTx.value}:${swapTx.data.toLowerCase()}:${swapTx.minReceiveAmount}`;
+					if (seen.has(key)) return;
+					seen.add(key);
 
-			// approveTarget is the contract that pulls sellTokens during the swap.
-			const interactions: ProviderRoute["interactions"] = [
-				{
-					target: order.sellToken,
-					value: 0n,
-					callData: encodeFunctionData({
-						abi: erc20Abi,
-						functionName: "approve",
-						args: [quote.approveTarget, maxUint256],
-					}),
-				},
-			];
+					// approveTarget is the contract that pulls sellTokens during the swap.
+					const interactions: ProviderRoute["interactions"] = [
+						{
+							target: order.sellToken,
+							value: 0n,
+							callData: encodeFunctionData({
+								abi: erc20Abi,
+								functionName: "approve",
+								args: [quote.approveTarget, maxUint256],
+							}),
+						},
+					];
 
-			const minBuyAmount = BigInt(swapTx.minReceiveAmount);
+					const minBuyAmount = BigInt(swapTx.minReceiveAmount);
 
-			interactions.push({
-				target: swapTx.to,
-				value: BigInt(swapTx.value || "0"),
-				callData: swapTx.data,
-			});
+					interactions.push({
+						target: swapTx.to,
+						value: BigInt(swapTx.value || "0"),
+						callData: swapTx.data,
+					});
 
-			if (this.buyTokenSweep) {
-				interactions.push(
-					...encodeBuyTokenSweep(
-						this.buyTokenSweep,
-						order.buyToken,
-						this.trampoline,
-						this.settlement,
-					),
-				);
-			} else {
-				// Without sweeping, only the guaranteed minimum leaves the trampoline.
-				interactions.push({
-					target: order.buyToken,
-					value: 0n,
-					callData: encodeFunctionData({
-						abi: erc20Abi,
-						functionName: "transfer",
-						args: [this.settlement, minBuyAmount],
-					}),
-				});
-			}
+					if (this.buyTokenSweep) {
+						interactions.push(
+							...encodeBuyTokenSweep(
+								this.buyTokenSweep,
+								order.buyToken,
+								this.trampoline,
+								this.settlement,
+							),
+						);
+					} else {
+						// Without sweeping, only the guaranteed minimum leaves the trampoline.
+						interactions.push({
+							target: order.buyToken,
+							value: 0n,
+							callData: encodeFunctionData({
+								abi: erc20Abi,
+								functionName: "transfer",
+								args: [this.settlement, minBuyAmount],
+							}),
+						});
+					}
 
-			routes.push({
-				expectedBuyAmount: BigInt(quote.toTokenAmount),
-				quoteBuyAmount: minBuyAmount,
-				minBuyAmount,
-				interactions,
-			});
-			if (routes.length === limit) break;
-		}
-		return routes;
+					await onRoute({
+						expectedBuyAmount: BigInt(quote.toTokenAmount),
+						quoteBuyAmount: minBuyAmount,
+						minBuyAmount,
+						interactions,
+					});
+				} finally {
+					const next = this.waiting.shift();
+					if (next) next();
+					else this.active--;
+				}
+			}),
+		);
+		// Drain sibling pipelines before releasing this order after a downstream error.
+		const failed = completed.find((result) => result.status === "rejected");
+		if (failed?.status === "rejected") throw failed.reason;
 	}
 }
 

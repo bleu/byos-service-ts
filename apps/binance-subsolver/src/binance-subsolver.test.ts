@@ -16,6 +16,7 @@ const trampolineAddress = "0x0000000000000000000000000000000000000005" as const;
 const logger = pino({ level: "silent" });
 
 const config: Config = {
+	simulationConcurrency: 32,
 	significantNativeTokenWei: 10n ** 18n,
 	shouldSweepBuyTokens: false,
 	solvePort: 3001,
@@ -232,6 +233,7 @@ describe("Binance route alternatives", () => {
 			nativeSellValue?: bigint;
 			significantNativeTokenWei?: bigint;
 			bidRoute?: RouteBidder;
+			pipelineConcurrency?: number;
 			sweep?: BuyTokenSweep;
 		} = {},
 	) {
@@ -246,8 +248,8 @@ describe("Binance route alternatives", () => {
 						duplicate: "140",
 						second: "130",
 						third: "120",
-						broken: "200",
-						"below-limit": "300",
+						broken: "100",
+						"below-limit": "90",
 					} as Record<string, string>
 				)[quoteId]!,
 				approveTarget: factory,
@@ -278,19 +280,19 @@ describe("Binance route alternatives", () => {
 			if (options.failSubmission && submissionCount === 1) throw new Error("SimFailed");
 			return submissionCount;
 		});
+		const solvableOrders = vi.fn(async () => [
+			{ ...order(1), nativeSellValue: options.nativeSellValue ?? 10n ** 18n + 1n },
+		]);
 		const solver = new BinanceSubsolver(
 			{
 				...config,
+				binanceQuoteConcurrency: options.pipelineConcurrency ?? config.binanceQuoteConcurrency,
 				significantNativeTokenWei:
 					options.significantNativeTokenWei ?? config.significantNativeTokenWei,
 				shouldSweepBuyTokens: !!options.sweep,
 				weirollContract: options.sweep?.router,
 			},
-			{
-				solvableOrders: async () => [
-					{ ...order(1), nativeSellValue: options.nativeSellValue ?? 10n ** 18n + 1n },
-				],
-			},
+			{ solvableOrders },
 			{ proposals: async () => [], isTerminal: () => false, submit } as unknown as ByosClient,
 			{ getQuotes, buildSwap } as unknown as BinanceClient,
 			trampolineAddress,
@@ -302,7 +304,7 @@ describe("Binance route alternatives", () => {
 			options.bidRoute ?? (async (_order, route) => route),
 			options.sweep,
 		);
-		return { solver, submit };
+		return { solver, submit, buildSwap, getQuotes, solvableOrders };
 	}
 
 	it("submits stronger equal amounts only for routes whose local simulation succeeds", async () => {
@@ -316,8 +318,8 @@ describe("Binance route alternatives", () => {
 			}));
 		const { solver, submit } = setup({ bidRoute });
 		await solver.pollOnce(100n);
-		expect(bidRoute).toHaveBeenCalledTimes(3);
-		expect(submit).toHaveBeenCalledTimes(2);
+		expect(bidRoute).toHaveBeenCalledTimes(4);
+		expect(submit).toHaveBeenCalledTimes(3);
 		for (const [proposal] of submit.mock.calls)
 			expect(proposal).toMatchObject({ minBuyAmount: 115n, quoteBuyAmount: 115n });
 	});
@@ -325,7 +327,7 @@ describe("Binance route alternatives", () => {
 	it("passes its configured significance threshold into route selection", async () => {
 		const { solver, submit } = setup({ nativeSellValue: 2n, significantNativeTokenWei: 1n });
 		await solver.pollOnce(100n);
-		expect(submit).toHaveBeenCalledTimes(3);
+		expect(submit).toHaveBeenCalledTimes(4);
 	});
 
 	it("preserves the fixed minimum transfer when sweeping is disabled", async () => {
@@ -350,7 +352,7 @@ describe("Binance route alternatives", () => {
 		};
 		const { solver, submit } = setup({ sweep });
 		await solver.pollOnce(100n);
-		expect(submit).toHaveBeenCalledTimes(3);
+		expect(submit).toHaveBeenCalledTimes(4);
 		for (const [proposal] of submit.mock.calls) {
 			expect(proposal).toMatchObject({ minBuyAmount: 110n, quoteBuyAmount: 110n });
 			expect(proposal.interactions).toHaveLength(5);
@@ -378,35 +380,38 @@ describe("Binance route alternatives", () => {
 		}
 	});
 
-	it("submits the three highest-output distinct viable routes, despite a failed build", async () => {
+	it("submits all distinct viable routes, despite a failed build", async () => {
 		const { solver, submit } = setup();
 		await solver.pollOnce(100n);
 		expect(submit.mock.calls.map(([p]) => p.interactions[1]?.callData)).toEqual([
 			"0x11111111",
 			"0x11",
 			"0x2222",
+			"0x333333",
 		]);
-		expect(new Set(submit.mock.calls.map(([p]) => p.nonce)).size).toBe(3);
+		expect(new Set(submit.mock.calls.map(([p]) => p.nonce)).size).toBe(4);
 		expect(submit.mock.calls.every(([p]) => p.orderUid === order(1).uid)).toBe(true);
 		await solver.pollOnce(101n);
-		expect(submit).toHaveBeenCalledTimes(3);
+		expect(submit).toHaveBeenCalledTimes(4);
 	});
 
-	it.each([0n, 10n ** 18n - 1n, 10n ** 18n])(
-		"submits one highest-output route at or below the native sell-value threshold %s",
+	it.each([0n, 10n ** 18n - 1n])(
+		"builds only the two highest-output quotes below the native sell-value threshold %s",
 		async (nativeSellValue) => {
-			const { solver, submit } = setup({ nativeSellValue });
+			const { solver, submit, buildSwap } = setup({ nativeSellValue });
 			await solver.pollOnce(100n);
 			expect(submit.mock.calls.map(([proposal]) => proposal.interactions[1]?.callData)).toEqual([
 				"0x11111111",
+				"0x11",
 			]);
+			expect(buildSwap.mock.calls.map(([id]) => id)).toEqual(["long", "short"]);
 		},
 	);
 
 	it("still submits siblings after one proposal fails BYOS simulation", async () => {
 		const { solver, submit } = setup({ failSubmission: true });
 		await solver.pollOnce(100n);
-		expect(submit).toHaveBeenCalledTimes(3);
+		expect(submit).toHaveBeenCalledTimes(4);
 	});
 
 	it("stops sibling submissions on HTTP 429 and observes the retry window", async () => {
@@ -421,6 +426,108 @@ describe("Binance route alternatives", () => {
 		const { solver, submit } = setup({ budget: new RequestBudget(4, 1) });
 		await solver.pollOnce(100n);
 		expect(submit).toHaveBeenCalledTimes(2);
+	});
+
+	it("uses every quote at the threshold", async () => {
+		const { solver, buildSwap } = setup({ nativeSellValue: config.significantNativeTokenWei });
+		await solver.pollOnce(100n);
+		expect(buildSwap).toHaveBeenCalledTimes(7);
+	});
+
+	it("submits a ready sibling while another build remains blocked", async () => {
+		const { solver, submit, buildSwap } = setup({ pipelineConcurrency: 2 });
+		const original = buildSwap.getMockImplementation()!;
+		let release!: () => void;
+		const blocked = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		buildSwap.mockImplementation(async (id) => {
+			if (id === "long") await blocked;
+			return original(id);
+		});
+		const done = solver.pollOnce(100n);
+		try {
+			await vi.waitFor(() =>
+				expect(submit.mock.calls.some(([p]) => p.interactions[1]?.callData === "0x11")).toBe(true),
+			);
+			expect(submit.mock.calls.some(([p]) => p.interactions[1]?.callData === "0x11111111")).toBe(
+				false,
+			);
+		} finally {
+			release();
+			await done;
+		}
+	});
+
+	it("holds the pipeline cap until downstream simulation and submission finish", async () => {
+		let release!: () => void;
+		const blocked = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const bidRoute = vi.fn<RouteBidder>(async (_order, route) => {
+			await blocked;
+			return route;
+		});
+		const { solver, buildSwap } = setup({ bidRoute, pipelineConcurrency: 2 });
+		const done = solver.pollOnce(100n);
+		try {
+			await vi.waitFor(() => expect(bidRoute).toHaveBeenCalledTimes(2));
+			expect(buildSwap).toHaveBeenCalledTimes(2);
+		} finally {
+			release();
+			await done;
+		}
+	});
+
+	it("shares pipeline slots across overlapping auction cycles", async () => {
+		let release!: () => void;
+		const blocked = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const bidRoute = vi.fn<RouteBidder>(async (_order, route) => {
+			await blocked;
+			return route;
+		});
+		const { solver, buildSwap, getQuotes, solvableOrders } = setup({
+			bidRoute,
+			pipelineConcurrency: 2,
+		});
+		const first = solver.pollOnce(100n);
+		let second: Promise<void> | undefined;
+		try {
+			await vi.waitFor(() => expect(bidRoute).toHaveBeenCalledTimes(2));
+			solvableOrders.mockResolvedValue([{ ...order(2), nativeSellValue: 10n ** 18n + 1n }]);
+			second = solver.pollOnce(101n);
+			await vi.waitFor(() => expect(getQuotes).toHaveBeenCalledTimes(2));
+			expect(buildSwap).toHaveBeenCalledTimes(2);
+		} finally {
+			release();
+			await Promise.all([first, second]);
+		}
+	});
+
+	it("does not let a slow simulation hold back a sibling submission", async () => {
+		let release!: () => void;
+		const blocked = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const bidRoute: RouteBidder = async (_order, route) => {
+			if (route.interactions[1]?.callData === "0x11111111") await blocked;
+			return route;
+		};
+		const { solver, submit } = setup({ bidRoute, pipelineConcurrency: 2 });
+		const done = solver.pollOnce(100n);
+		try {
+			await vi.waitFor(() =>
+				expect(submit.mock.calls.some(([p]) => p.interactions[1]?.callData === "0x11")).toBe(true),
+			);
+			expect(submit.mock.calls.some(([p]) => p.interactions[1]?.callData === "0x11111111")).toBe(
+				false,
+			);
+		} finally {
+			release();
+			await done;
+		}
 	});
 });
 

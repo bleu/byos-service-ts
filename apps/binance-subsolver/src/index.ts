@@ -64,6 +64,7 @@ async function main() {
 	});
 
 	const bidRoute = await createRouteBidder({
+		concurrency: config.simulationConcurrency,
 		client: publicClient,
 		chainId: config.chainId,
 		settlement: config.gpv2Settlement,

@@ -52,18 +52,21 @@ guarantee parity or available liquidity; tighter slippage can reduce successful 
 
 `SIGNIFICANT_NATIVE_TOKEN_WEI` is a nonnegative decimal integer in native wei,
 parsed as `bigint`. It defaults to `1000000000000000000` (1 BNB on BNB Chain).
-Only orders whose remaining sell value is **strictly greater** request up to
-three routes. At or below the threshold, or when the sell-token price is missing,
-request and simulate one route. A value of `0` enables alternatives for every
-order with a positive known native sell value. The gate applies to `solve`, `aws`,
-and `orderbook` discovery; the latter also reads the public auction's `prices` map.
+Below the threshold, including missing sell-token prices, Binance builds only the
+two quotes with the highest advertised buy-token output. At or above the threshold,
+it builds all SWAP-mode quotes. Equal quote IDs are built only once.
+The gate applies to `solve`, `aws`, and `orderbook` discovery.
 
-For significant orders, the sub-solver builds SWAP-mode quotes independently and
-selects up to three distinct viable routes by highest advertised buy-token
-output. Routes below the order's
-limit are excluded, and a failed build does not discard other alternatives.
-Each shortlisted route is simulated locally before its final proposal is signed.
-Failed simulations are skipped. Each submission uses its own nonce and budget slot.
+Each completed build immediately proceeds through local simulation, final signing,
+and submission, without waiting for sibling builds or submissions. Routes below
+the order limit are excluded, and identical executable routes are deduplicated.
+Failed builds and simulations do not suppress siblings. Each submission uses its
+own nonce and budget slot.
+
+`BINANCE_QUOTE_CONCURRENCY` also bounds the number of build-to-submission pipelines
+across all overlapping cycles. Slots remain occupied until the BYOS response,
+providing backpressure through simulation and submission. Local simulations have
+an independent `SIMULATION_CONCURRENCY` limit (default 32).
 
 BYOS simulates each proposal and selects the best eligible score using delivered
 output and gas. Submission does not cancel older proposals for the same order;
@@ -106,7 +109,7 @@ RUN_ONCHAIN_TESTS=1 BNB_FORK_RPC_URL=https://bsc-dataseed.bnbchain.org \
 
 ## Local bid simulation
 
-The simulator shares Fynd's policy: four concurrent simulations across all cycles,
+The simulator shares Fynd's policy: up to `SIMULATION_CONCURRENCY` concurrent simulations (default 32) across all cycles,
 using real user capital and VaultRelayer approvals. Authorization overrides grant
 a dummy submitter access and presign a synthetic trade in settlement; no user
 signature or token balance/approval overrides are needed. The delivery amount
