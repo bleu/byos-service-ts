@@ -2,8 +2,6 @@
 
 Status: accepted; revised 2026-12-02 (BNB simulation time and replay context)
 
-Sell-order quote-cap rationale superseded by [ADR-0024](0024-simulation-based-sell-pricing.md). Other decisions remain in effect.
-
 Spec: docs/shared/design-document.md#simulation
       https://bleu.github.io/byos-docs/design-document#simulation
 

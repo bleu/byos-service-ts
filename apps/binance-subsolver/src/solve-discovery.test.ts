@@ -64,6 +64,7 @@ function setup() {
 		pino({ level: "silent" }),
 		new RequestBudget(),
 		new OrderFilter({ closeToExecutionTopN: config.closeToExecutionTopN }),
+		async (_order, route) => route,
 	);
 	let now = 100n;
 	// Pushes are acknowledged immediately; tests await the background cycle.

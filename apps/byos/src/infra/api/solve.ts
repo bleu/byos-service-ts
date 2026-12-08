@@ -7,7 +7,6 @@ import type { AuditEvent } from "../../domain/audit.js";
 import { perProposalCL } from "../../domain/collateral.js";
 import { gasCutSize } from "../../domain/gas-cut.js";
 import { isSameAssetOrder } from "../../domain/order.js";
-import { buyAmountForPricing } from "../../domain/proposal.js";
 import {
 	effectiveGas,
 	type Candidate as ScoringCandidate,
@@ -223,24 +222,32 @@ export function createSolveRoute(config: SolveConfig) {
 				// Skip expired
 				if (candidate.validUntil <= now) continue;
 
-				const pricingBuy = buyAmountForPricing(candidate, order.kind === "sell");
-
 				// Skip candidates whose fill exceeds the remaining auction amount
 				if (order.partiallyFillable) {
+					const effectiveBuy =
+						candidate.simulationBuyAmount != null &&
+						candidate.simulationBuyAmount < candidate.quoteBuyAmount
+							? candidate.simulationBuyAmount
+							: candidate.quoteBuyAmount;
 					const exceeds =
 						order.kind === "sell"
 							? candidate.sellAmount > BigInt(order.sellAmount)
-							: pricingBuy > BigInt(order.buyAmount);
+							: effectiveBuy > BigInt(order.buyAmount);
 					if (exceeds) continue;
 				}
 
 				const gasCost = effectiveGas(candidate.gasUsed) * auctionGasPrice;
+				const effectiveBuy =
+					candidate.simulationBuyAmount != null &&
+					candidate.simulationBuyAmount < candidate.quoteBuyAmount
+						? candidate.simulationBuyAmount
+						: candidate.quoteBuyAmount;
 
 				const scoringCandidate: ScoringCandidate = {
 					orderSell: BigInt(order.sellAmount),
 					orderBuy: BigInt(order.buyAmount),
 					proposalSell: candidate.sellAmount,
-					proposalBuy: pricingBuy,
+					proposalBuy: effectiveBuy,
 					isSellOrder: order.kind === "sell",
 					gasCost,
 				};
@@ -452,12 +459,16 @@ function buildSolution(
 		outputs: [],
 	});
 
-	const pricingBuy = buyAmountForPricing(candidate, order.kind === "sell");
+	const effectiveBuy =
+		candidate.simulationBuyAmount != null &&
+		candidate.simulationBuyAmount < candidate.quoteBuyAmount
+			? candidate.simulationBuyAmount
+			: candidate.quoteBuyAmount;
 
 	return {
 		id,
 		prices: {
-			[order.sellToken]: pricingBuy.toString(),
+			[order.sellToken]: effectiveBuy.toString(),
 			[order.buyToken]: candidate.sellAmount.toString(),
 		},
 		trades: [trade],

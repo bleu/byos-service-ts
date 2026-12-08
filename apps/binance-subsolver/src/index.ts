@@ -4,6 +4,7 @@ import {
 	AwsOrderbookClient,
 	ByosClient,
 	createHealthApp,
+	createRouteBidder,
 	createSolveApp,
 	OrderbookClient,
 	OrderFilter,
@@ -26,7 +27,7 @@ async function main() {
 		level: config.logLevel,
 		...(config.jsonLogs ? {} : { transport: { target: "pino-pretty" } }),
 	});
-	const transport = http(config.rpcUrl);
+	const transport = http(config.rpcUrl, { timeout: 10_000, retryCount: 0 });
 	const publicClient = createPublicClient({ transport });
 	const buyTokenSweep = await resolveBuyTokenSweep(config, publicClient);
 	const account = privateKeyToAccount(config.privateKey);
@@ -62,6 +63,17 @@ async function main() {
 		closeToExecutionTopN: config.closeToExecutionTopN,
 	});
 
+	const bidRoute = await createRouteBidder({
+		concurrency: config.simulationConcurrency,
+		client: publicClient,
+		chainId: config.chainId,
+		settlement: config.gpv2Settlement,
+		trampoline: trampoline as Address,
+		factory: config.trampolineFactory,
+		domain,
+		signFn,
+		logger,
+	});
 	const subsolver = new BinanceSubsolver(
 		config,
 		orderbook,
@@ -73,6 +85,7 @@ async function main() {
 		logger,
 		new RequestBudget(config.byosRequestsPerMinute, config.byosReadReserve),
 		orderFilter,
+		bidRoute,
 		buyTokenSweep,
 	);
 	await subsolver.synchronize(BigInt(Math.floor(Date.now() / 1000)));
