@@ -14,6 +14,7 @@ export const Kind = {
 	NonceAlreadyUsed: "NonceAlreadyUsed",
 	SubsolverNotAllowed: "SubsolverNotAllowed",
 	BadRequest: "BadRequest",
+	PayloadTooLarge: "PayloadTooLarge",
 	RateLimited: "RateLimited",
 	ServiceUnavailable: "ServiceUnavailable",
 	Internal: "Internal",

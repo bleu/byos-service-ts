@@ -20,6 +20,30 @@ describe("parseConfig", () => {
 		expect(safeConfigForLogging(config).SUBSOLVER_BEARER).toBe("<redacted>");
 	});
 
+	it("uses configurable proposal payload limits", () => {
+		const defaults = parseConfig(base);
+		expect(defaults.MAX_PROPOSAL_BODY_BYTES).toBe(262144);
+		expect(defaults.MAX_PROPOSAL_INTERACTIONS).toBe(32);
+		expect(defaults.MAX_INTERACTION_CALLDATA_BYTES).toBe(16384);
+		expect(defaults.MAX_PROPOSAL_CALLDATA_BYTES).toBe(65536);
+		expect(defaults.MAX_PROPOSAL_U256_DIGITS).toBe(78);
+		for (const key of [
+			"MAX_PROPOSAL_BODY_BYTES",
+			"MAX_PROPOSAL_INTERACTIONS",
+			"MAX_INTERACTION_CALLDATA_BYTES",
+			"MAX_PROPOSAL_CALLDATA_BYTES",
+			"MAX_PROPOSAL_U256_DIGITS",
+		]) {
+			for (const value of ["0", "-1", "1.5", "Infinity", "NaN"]) {
+				expect(() => parseConfig({ ...base, [key]: value })).toThrow(key);
+			}
+			expect(parseConfig({ ...base, [key]: "10" })[key as keyof typeof defaults]).toBe(10);
+		}
+		expect(() => parseConfig({ ...base, MAX_PROPOSAL_U256_DIGITS: "79" })).toThrow(
+			"MAX_PROPOSAL_U256_DIGITS",
+		);
+	});
+
 	it("parses a minimal config with all required fields", () => {
 		const config = parseConfig(base);
 		expect(config.RPC_URL).toBe(base.RPC_URL);
