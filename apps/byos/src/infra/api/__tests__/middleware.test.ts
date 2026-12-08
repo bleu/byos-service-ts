@@ -93,6 +93,46 @@ describe("ip rate limit backstop", () => {
 		expect(limiter.keys).toEqual(["ip:203.0.113.7"]);
 	});
 
+	it.each([
+		["2001:0DB8:0000:0000:0000:0000:0000:0001", "2001:db8::1"],
+		["2001:db8::1", "2001:db8::1"],
+		["::FFFF:192.0.2.1", "::ffff:c000:201"],
+		["::ffff:c000:201", "::ffff:c000:201"],
+	])("normalizes IP literal %s", async (ip, expected) => {
+		const limiter = scriptedLimiter([{}]);
+		await guardedApp(limiter).request("/proposals", { headers: { "CF-Connecting-IP": ip } });
+		expect(limiter.keys).toEqual([`ip:${expected}`]);
+	});
+
+	it.each([
+		"x".repeat(16_000),
+		"not-an-ip",
+		"203.0.113.7, 203.0.113.8",
+		"127.1",
+		"[2001:db8::1]",
+		"fe80::1%eth0",
+		"203.0.113.7:80",
+	])("does not use invalid forwarded IP %# as a limiter identity", async (ip) => {
+		const limiter = scriptedLimiter([{}]);
+		await guardedApp(limiter).request("/proposals", { headers: { "CF-Connecting-IP": ip } });
+		// In-process requests have no socket address. All invalid values share
+		// the bounded fallback instead of creating attacker-controlled keys.
+		expect(limiter.keys).toEqual(["ip:unknown"]);
+	});
+
+	it("falls back to a normalized socket address for an invalid header", async () => {
+		const limiter = scriptedLimiter([{}]);
+		const app = guardedApp(limiter);
+		await app.request(
+			"/proposals",
+			{ headers: { "CF-Connecting-IP": "not-an-ip" } },
+			{
+				incoming: { socket: { remoteAddress: "2001:0DB8:0:0:0:0:0:1", remoteFamily: "IPv6" } },
+			},
+		);
+		expect(limiter.keys).toEqual(["ip:2001:db8::1"]);
+	});
+
 	it("warns when CF-Connecting-IP is absent, since that means the origin is exposed", async () => {
 		const warn = vi.fn();
 		const app = guardedApp(scriptedLimiter([{}]), { warn });
