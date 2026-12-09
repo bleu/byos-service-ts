@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { byosDomain, TrampolineFactoryAbi } from "@byos/common";
+import { readByosDomain, TrampolineFactoryAbi } from "@byos/common";
 import {
 	AwsOrderbookClient,
 	ByosClient,
@@ -54,7 +54,8 @@ async function main() {
 		args: [account.address],
 	});
 	logger.info({ trampoline, subSolver: account.address }, "resolved Fynd trampoline");
-	const domain = byosDomain(config.chainId, config.trampolineFactory);
+	const domain = await readByosDomain(publicClient, trampoline);
+	const apiDomain = await readByosDomain(publicClient, config.trampolineFactory);
 	const wallet = createWalletClient({ account, transport });
 	const signFn = (params: unknown) => wallet.signTypedData(params as never);
 	const fynd = new FyndProvider({
@@ -101,7 +102,7 @@ async function main() {
 	const subsolver = new FyndSubsolver(
 		config,
 		orderbook,
-		new ByosClient(config.byosUrl, domain, signFn),
+		new ByosClient(config.byosUrl, apiDomain, signFn, account.address),
 		fynd,
 		domain,
 		signFn,

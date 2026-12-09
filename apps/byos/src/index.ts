@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { randomUUID } from "node:crypto";
 import type { Server } from "node:http";
+import { makeEip1271Verifier, makeProposalDomainResolver, readByosDomain } from "@byos/common";
 import { serve } from "@hono/node-server";
 import pino from "pino";
 import { parseConfig, proposalLimitsFromConfig } from "./config.js";
@@ -36,7 +37,11 @@ async function main() {
 	// Singleton in-memory candidate store — shared between public and internal apps.
 	const candidateStore = new CandidateStore();
 
+	const apiDomain = await readByosDomain(ctx.publicClient, ctx.trampolineFactory);
 	const publicApp = createPublicApp({
+		apiDomain,
+		proposalDomain: makeProposalDomainResolver(ctx.publicClient, ctx.trampolineFactory),
+		verifyEip1271: makeEip1271Verifier(ctx.publicClient),
 		proposalLimits: proposalLimitsFromConfig(config),
 		db: ctx.db,
 		chainId: config.CHAIN_ID,

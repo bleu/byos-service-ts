@@ -16,7 +16,13 @@ The two failures need different answers. Checking vendored files against their p
 
 A third-hand problem: `settlement.rs` cited `c9b317e`, the tip of a contracts feature branch. It was never reachable from contracts `main` and stops resolving entirely once that branch is deleted.
 
-## Decision
+## TypeScript implementation
+
+The original decisions below describe the Rust service's submodule and `just sync-abis` workflow. This TypeScript repository currently consumes TypeScript ABIs in `packages/common/src/abis`, a contract-generated signing vector snapshot in `packages/common/testdata`, and a vendored Escrow deploy artifact in `tests/onchain/artifacts`. It does not have a root `byos-contracts` submodule or the Rust sync command.
+
+The Escrow artifact records its source repository and exact commit in a machine-readable `source` object. Regenerate it and the signing vectors from the same clean contracts checkout, using the procedure in [the on-chain test README](../../tests/onchain/README.md). The instance-domain remediation follows contracts PR #49; updating the compiled Escrow also updates its embedded factory and Trampoline. An on-chain introspection test checks that the TypeScript domain fields hash to the instance's deployed separator. A merged-main source pin should replace the remediation branch pin before release.
+
+## Decision (original Rust workflow)
 
 - **byos-contracts is a git submodule** at the repo root, pinned to a commit on contracts `main`. The submodule is the single record of which contracts this service targets. No commit hashes in prose, anywhere.
 - **The ABIs stay vendored** under `crates/byos-common/abis/`. `cargo build`, `cargo test` and every contributor workflow keep working with no foundry installed and no submodule checked out.

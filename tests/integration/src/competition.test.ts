@@ -17,8 +17,9 @@ import { type Hex, keccak256 } from "viem";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	createTestApp,
-	DOMAIN,
 	OTHER_SIGN_FN,
+	OTHER_SIGNER_ACCOUNT,
+	proposalDomainFor,
 	readAuthHeader,
 	signAndSubmitProposal,
 	type TestApp,
@@ -123,9 +124,15 @@ async function seedSimulatedProposalOther(nonce: bigint, orderUid: `0x${string}`
 		validUntil,
 		nonce,
 	};
-	const signature = await signProposal(OTHER_SIGN_FN, DOMAIN, proposal, interactions);
+	const signature = await signProposal(
+		OTHER_SIGN_FN,
+		proposalDomainFor(OTHER_SIGNER_ACCOUNT.address),
+		proposal,
+		interactions,
+	);
 
 	const body = {
+		subSolverAddress: OTHER_SIGNER_ACCOUNT.address,
 		orderUid,
 		sellToken,
 		buyToken,

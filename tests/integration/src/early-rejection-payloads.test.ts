@@ -75,7 +75,7 @@ describe("early rejection payload retention", () => {
 	);
 
 	it("does not persist a malformed signature", async () => {
-		const app = await createTestApp();
+		const app = await createTestApp({ verifyEip1271: async () => false });
 		try {
 			const { body } = await signAndSubmitProposal(app.publicApp);
 			const response = await app.publicApp.request("/proposals", {

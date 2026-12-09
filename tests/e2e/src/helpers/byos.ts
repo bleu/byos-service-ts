@@ -3,12 +3,20 @@
  */
 import { randomBytes } from "node:crypto";
 import type { ContractInteraction } from "@byos/common";
-import { byosDomain, signCancellation, signProposal, signReadAuth } from "@byos/common";
+import {
+	makeProposalDomainResolver,
+	readByosDomain,
+	signCancellation,
+	signProposal,
+	signReadAuth,
+} from "@byos/common";
 import type { Address, Hex, WalletClient } from "viem";
 import { keccak256 } from "viem";
+import { publicClient } from "./clients.js";
 import { CONFIG, CONTRACTS } from "./config.js";
 
-const DOMAIN = byosDomain(CONFIG.chainId, CONTRACTS.trampolineFactory);
+const proposalDomain = makeProposalDomainResolver(publicClient, CONTRACTS.trampolineFactory);
+const apiDomain = () => readByosDomain(publicClient, CONTRACTS.trampolineFactory);
 
 function makeSignFn(client: WalletClient) {
 	return (params: any) => client.signTypedData(params);
@@ -51,9 +59,17 @@ export async function signAndSubmitProposal(
 		nonce,
 	};
 
-	const signature = await signProposal(signFn, DOMAIN, proposal, params.interactions);
+	const account = params.walletClient.account;
+	if (!account) throw new Error("Proposal wallet must have an account");
+	const signature = await signProposal(
+		signFn,
+		await proposalDomain(account.address),
+		proposal,
+		params.interactions,
+	);
 
 	const body = {
+		subSolverAddress: account.address,
 		orderUid: params.orderUid,
 		sellToken: params.sellToken,
 		buyToken: params.buyToken,
@@ -103,7 +119,7 @@ export async function getProposal(
 	proposalId: number,
 ): Promise<{ status: string; settlementTxHash?: string; [key: string]: unknown }> {
 	const signFn = makeSignFn(walletClient);
-	const sig = await signReadAuth(signFn, DOMAIN);
+	const sig = await signReadAuth(signFn, await apiDomain());
 
 	const resp = await fetch(`${CONFIG.byosPublicUrl}/proposal/${proposalId}`, {
 		headers: { "X-Signature": sig },
@@ -152,7 +168,7 @@ export async function postNotify(
  */
 export async function cancelAllActiveProposals(walletClient: WalletClient): Promise<void> {
 	const signFn = makeSignFn(walletClient);
-	const sig = await signReadAuth(signFn, DOMAIN);
+	const sig = await signReadAuth(signFn, await apiDomain());
 
 	const resp = await fetch(`${CONFIG.byosPublicUrl}/proposals/by-sub-solver`, {
 		headers: { "X-Signature": sig },
@@ -176,7 +192,7 @@ export async function cancelAllActiveProposals(walletClient: WalletClient): Prom
 
 	await Promise.all(
 		active.map(async (p) => {
-			const cancelSig = await signCancellation(signFn, DOMAIN, BigInt(p.id));
+			const cancelSig = await signCancellation(signFn, await apiDomain(), BigInt(p.id));
 			const r = await fetch(`${CONFIG.byosPublicUrl}/proposal/${p.id}`, {
 				method: "DELETE",
 				headers: { "X-Signature": cancelSig },
@@ -222,7 +238,11 @@ export async function waitForProposalStatus(
 /** Cancel only proposals created by this test. */
 export async function cancelProposals(walletClient: WalletClient, ids: number[]): Promise<void> {
 	for (const id of ids) {
-		const signature = await signCancellation(makeSignFn(walletClient), DOMAIN, BigInt(id));
+		const signature = await signCancellation(
+			makeSignFn(walletClient),
+			await apiDomain(),
+			BigInt(id),
+		);
 		const response = await fetch(`${CONFIG.byosPublicUrl}/proposal/${id}`, {
 			method: "DELETE",
 			headers: { "X-Signature": signature },
@@ -412,7 +432,7 @@ export async function submitProposalBurstUntilSettled(
 			latestStatuses = statuses;
 			await Promise.all(
 				[...wallets.values()].map(async (wallet) => {
-					const signature = await signReadAuth(makeSignFn(wallet), DOMAIN);
+					const signature = await signReadAuth(makeSignFn(wallet), await apiDomain());
 					const response = await fetch(
 						`${CONFIG.byosPublicUrl}/proposals/by-sub-solver?includeArchived=true`,
 						{ headers: { "X-Signature": signature } },

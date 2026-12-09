@@ -7,8 +7,8 @@ info:
     proposals to the BYOS solver engine.
 
     The API is permissionless but collateral-gated: there is no registration
-    or API key. A sub-solver's identity is the address recovered from its
-    EIP-712 signatures, and its escrow deposit is the permission.
+    or API key. A sub-solver declares its address in `subSolverAddress`; its
+    EIP-712 signature verifies that identity and its escrow deposit is the permission.
 
     ## Conventions
 
@@ -29,9 +29,12 @@ info:
       `CancelProposal(uint256 proposalId)` — so each cancellation is
       authorized individually.
 
-    All signatures share one EIP-712 domain: `name = "BYOS"`,
-    `version = "0.1"`, `chainId` of the target chain, and
-    `verifyingContract` set to the TrampolineFactory address.
+    Proposal signatures use the intended Trampoline instance as `verifyingContract`.
+    Reads and cancellations use the TrampolineFactory address as `verifyingContract`.
+    Both domains use `name = "BYOS"`, `version = "0.1"`, and the chain ID
+    frozen at factory deployment. Retrieve the fields with ERC-5267 `eip712Domain()`;
+    the factory does not expose a domain hash. `version` identifies signing-domain
+    compatibility, not the BYOS software release.
 
     Reads and cancellations are owner-scoped: the recovered
     signer only ever sees or cancels its own proposals. A non-owner
@@ -123,7 +126,7 @@ paths:
       tags: [proposals]
       summary: Submit a signed settlement proposal.
       description: |
-        Parses the request, recovers the sub-solver address from the EIP-712
+        Parses the request, verifies the declared sub-solver address using its instance-scoped EIP-712
         `ProposalData` signature, checks the expiry window (`validUntil`
         must be in the future, no further out than the maximum proposal
         lifetime — default 5 minutes), then runs escrow and simulation
@@ -461,8 +464,9 @@ components:
             $ref: "#/components/schemas/Error"
     ServiceUnavailable:
       description: |
-        A backing store the request path depends on is unreachable
-        (`ServiceUnavailable`). Distinct from `429`: this is infrastructure,
+        A backing store or instance-domain RPC lookup is unavailable
+        (`ServiceUnavailable`), or EIP-1271 verification is not configured
+        (`Eip1271NotAvailable`). Distinct from `429`: this is infrastructure,
         not load. The service fails closed rather than accepting proposals
         it cannot validate or audit.
       headers:
@@ -686,25 +690,44 @@ components:
       required:
         - orderUid
         - sellAmount
-        - buyAmount
+        - sellToken
+        - buyToken
+        - minBuyAmount
+        - quoteBuyAmount
+        - subSolverAddress
         - interactions
         - validUntil
         - nonce
         - signature
       properties:
+        subSolverAddress:
+          type: string
+          pattern: '^0x[0-9a-fA-F]{40}$'
+          description: >-
+            Required for EOA and EIP-1271 sub-solvers. The service resolves this
+            address's instance with the configured factory before verifying the
+            signature against that instance domain. The declaration is not proof
+            of identity; ECDSA recovery must match it or EIP-1271 must accept the digest.
+        sellToken:
+          type: string
+          pattern: '^0x[0-9a-fA-F]{40}$'
+          description: Signed sell token address, checked against the order.
+        buyToken:
+          type: string
+          pattern: '^0x[0-9a-fA-F]{40}$'
+          description: Signed buy token address, checked against the order.
         orderUid:
           $ref: "#/components/schemas/OrderUid"
         sellAmount:
           description: Amount of the order's sell token the proposal takes.
           allOf:
             - $ref: "#/components/schemas/U256"
-        buyAmount:
-          description: >-
-            Minimum amount of the order's buy token the proposal delivers. The
-            Trampoline enforces it on-chain as a floor and keeps anything above
-            it; the exact mechanism is documented in the byos-contracts
-            repository:
-            https://github.com/bleu/byos-contracts/blob/main/docs/adr/0003-trampoline-deployment-settlement-integration.md
+        minBuyAmount:
+          description: Minimum buy-token delta enforced by the Trampoline.
+          allOf:
+            - $ref: "#/components/schemas/U256"
+        quoteBuyAmount:
+          description: Signed clearing-price commitment used by the service.
           allOf:
             - $ref: "#/components/schemas/U256"
         interactions:
@@ -731,10 +754,11 @@ components:
           description: |
             EIP-712 signature over the `ProposalData` struct, whose typehash
             and `interactionsHash` commitment are defined by the
-            byos-contracts repo. The recovered signer is the sub-solver's
-            identity: its escrow key and the CREATE2 salt for its Trampoline.
+            byos-contracts repo. Uses the resolved Trampoline instance domain.
+            ECDSA recovery must match subSolverAddress; otherwise the service
+            checks EIP-1271 at that address. Contract signatures may have variable length.
           allOf:
-            - $ref: "#/components/schemas/Signature"
+            - $ref: "#/components/schemas/HexBytes"
     CreateProposalResponse:
       type: object
       required:
@@ -1075,6 +1099,7 @@ components:
           enum:
             - InvalidSignature
             - SignatureRecoveryFailed
+            - Eip1271NotAvailable
             - InsufficientEscrow
             - ProposalExpired
             - ProposalLifetimeExceeded

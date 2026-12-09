@@ -54,9 +54,8 @@ export const createProposalRequestSchema = z.object({
 	validUntil: u256String,
 	nonce: u256String,
 	signature: hexString,
-	/** Required when the sub-solver is an EIP-1271 contract signer. Absent for
-	 * EOA sub-solvers (address is recovered from the ECDSA signature). See ADR-0020. */
-	subSolverAddress: addressString.optional(),
+	/** Required to resolve the instance domain before EOA or EIP-1271 verification. */
+	subSolverAddress: addressString,
 });
 
 export type CreateProposalRequest = z.infer<typeof createProposalRequestSchema>;

@@ -12,6 +12,7 @@ const interaction = {
 	callData: "0xdead",
 };
 const proposal = {
+	subSolverAddress: interaction.target,
 	orderUid: `0x${"ab".repeat(56)}`,
 	sellToken: interaction.target,
 	buyToken: "0x2222222222222222222222222222222222222222",
@@ -30,6 +31,9 @@ function testApp(proposalLimits?: PublicAppContext["proposalLimits"]) {
 		proposalLimits,
 		db: {} as PublicAppContext["db"],
 		chainId: 1,
+		apiDomain: { chainId: 1 },
+		proposalDomain: async () => ({ chainId: 1 }),
+		verifyEip1271: async () => false,
 		trampolineFactory: "0x00000000000000000000000000000000000fac70",
 		maxProposalLifetimeSecs: 300,
 		cL: 10n ** 16n,
