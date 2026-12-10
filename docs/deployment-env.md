@@ -233,7 +233,6 @@ Both production and staging deploy automatically. `.github/ssh_known_hosts` pins
 Generic's ED25519 host key under the `bleu-generic-deploy` alias, verified through
 the existing trusted SSH connection. The runner maps the secret deployment host to
 this alias in its private SSH configuration; no host address is committed.
-Its fingerprint is `SHA256:qIixvnCNWzI5JL/f9yoQ5azlTt4IucFPsN3Qh5p8SdI`.
 When replacing the server, verify its new host key through a trusted channel before
 updating this file; do not disable host key checks or discover the key at deploy time.
 The workflow checks a fresh private SSH session before invoking the release command.
