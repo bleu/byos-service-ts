@@ -204,14 +204,40 @@ needed for this change.
 `.github/workflows/deploy.yml` calls the existing lint/test workflows after a push
 to `main`. Only after both succeed does the deployment job read environment
 secrets from `byos-deploy` and invoke the shared release command with `github.sha`.
-Configure `HETZNER_SSH_PRIVATE_KEY`, `DEPLOY_HOST`, and `DEPLOY_USER` there. The
+Configure `HETZNER_SSH_PRIVATE_KEY`, `DEPLOY_HOST`, and `DEPLOY_USER` there.
+`DEPLOY_HOST` must contain the Generic's Tailscale address, not its public address. The
 SSH key must authorize the `bleu` account on Hetzner; the machine separately needs
 a read-only GitHub deploy key to fetch repository commits. Keep required reviewers
 and wait timers disabled, and allow `main` if branch restrictions are enabled.
 
-Both production and staging deploy automatically. The workflow performs SSH host
-key discovery with `ssh-keyscan`, as specified in the plan; a pre-pinned host key
-would require an additional trusted configuration value. Builds remain on Hetzner.
+Before merging this workflow change, create a dedicated federated identity in the
+[Tailscale trust credentials settings](https://login.tailscale.com/admin/settings/trust-credentials)
+for this deployment:
+
+- Issuer: `https://token.actions.githubusercontent.com`.
+- Subject: `repo:bleu/byos-service-ts:environment:byos-deploy` (exact match).
+- Scope: `auth_keys`, restricted to `tag:ci-bleu`.
+- Custom claim rule: `ref` equals `refs/heads/main`.
+- Copy the generated Client ID and audience into the GitHub environment
+  `byos-deploy` **variables** `TAILSCALE_CLIENT_ID` and `TAILSCALE_AUDIENCE`.
+  These identifiers are not secrets. No OAuth secret or reusable auth key is needed.
+
+The deploy job alone gets `id-token: write`. The pinned Tailscale action joins the
+runner as an ephemeral device and removes it during cleanup. Existing tailnet policy
+allows `tag:ci-bleu` to reach SSH on `tag:bleu-shared`; do not assign the broader
+`tag:bleu-shared` identity to the runner. See the
+[official federation guide](https://tailscale.com/docs/features/workload-identity-federation).
+Missing identity variables fail before SSH with a configuration error.
+
+Both production and staging deploy automatically. `.github/ssh_known_hosts` pins the
+Generic's ED25519 host key under the `bleu-generic-deploy` alias, verified through
+the existing trusted SSH connection. The runner maps the secret deployment host to
+this alias in its private SSH configuration; no host address is committed.
+Its fingerprint is `SHA256:qIixvnCNWzI5JL/f9yoQ5azlTt4IucFPsN3Qh5p8SdI`.
+When replacing the server, verify its new host key through a trusted channel before
+updating this file; do not disable host key checks or discover the key at deploy time.
+The workflow checks a fresh private SSH session before invoking the release command.
+Builds remain on Hetzner.
 Lint/test concurrency groups use distinct prefixes and cancel only PR checks,
 so called deployment gates cannot cancel each other. GitHub serializes deployment
 workflow runs and the server lock also coordinates manual callers. GitHub may
