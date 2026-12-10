@@ -12,6 +12,10 @@ Slack webhook notifications dispatched asynchronously via a dedicated BullMQ que
 
 ## Implementation
 
+All messages, including startup, use the shared Slack message constructor so the
+first line always ends with `(chainId: <CHAIN_ID>)`. This keeps operational events
+identifiable when multiple chain deployments share a Slack channel.
+
 ### Notification queue
 
 A new `slack-notification` BullMQ queue is added alongside the existing queues. The worker calls the Slack Web API (`chat.postMessage`) using a bot token configured via `SLACK_TOKEN`, posting to the channel configured via `SLACK_CHANNEL`. Both variables are required together — the config schema rejects a half-configured state at startup. If neither is set, the worker is not started and no notifications are sent.

@@ -7,6 +7,7 @@ import { parseConfig, proposalLimitsFromConfig } from "./config.js";
 import { buildContext } from "./context.js";
 import { createInternalApp, createPublicApp } from "./infra/api/index.js";
 import { CandidateStore } from "./infra/candidate-store.js";
+import { slackMessage } from "./infra/formatters.js";
 import { createAuditWorker } from "./infra/jobs/audit-worker.js";
 import { createBalanceRefreshWorker } from "./infra/jobs/balance-refresh.js";
 import { createOutcomeWorker } from "./infra/jobs/outcome-worker.js";
@@ -149,7 +150,7 @@ async function main() {
 	if (config.SLACK_TOKEN && config.SLACK_CHANNEL) {
 		enqueueSlackNotification(
 			ctx.queues.slackNotification,
-			`🚀 BYOS service started (chain ${config.CHAIN_ID})`,
+			slackMessage(config.CHAIN_ID, "🚀 BYOS service started"),
 		).catch((err) => logger.warn({ err }, "failed to enqueue startup slack notification"));
 	}
 
