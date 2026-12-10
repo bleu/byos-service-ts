@@ -42,7 +42,7 @@ interface SwapData {
 interface ApiResponse<T> {
 	success: boolean;
 	code: number;
-	message: string;
+	msg: string;
 	data: T;
 }
 
@@ -81,7 +81,7 @@ export class BinanceClient {
 		const res = await fetch(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
 		const json = (await res.json()) as ApiResponse<T>;
 		if (!json.success) {
-			throw new Error(`Binance API error [${json.code}]: ${json.message}`);
+			throw new Error(`Binance API error [${json.code}]: ${json.msg}`);
 		}
 		return json.data;
 	}
