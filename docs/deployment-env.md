@@ -215,12 +215,20 @@ Before merging this workflow change, create a dedicated federated identity in th
 for this deployment:
 
 - Issuer: `https://token.actions.githubusercontent.com`.
-- Subject: `repo:bleu/byos-service-ts:environment:byos-deploy` (exact match).
+- Subject: the exact value returned by the command below. The repository uses
+  GitHub's immutable subject prefix; a name-only subject will not match its tokens.
 - Scope: `auth_keys`, restricted to `tag:ci-bleu`.
 - Custom claim rule: `ref` equals `refs/heads/main`.
 - Copy the generated Client ID and audience into the GitHub environment
   `byos-deploy` **variables** `TAILSCALE_CLIENT_ID` and `TAILSCALE_AUDIENCE`.
   These identifiers are not secrets. No OAuth secret or reusable auth key is needed.
+
+Retrieve the subject from GitHub instead of constructing it from repository names:
+
+```bash
+gh api repos/bleu/byos-service-ts/actions/oidc/customization/sub \
+  --jq '.sub_claim_prefix + ":environment:byos-deploy"'
+```
 
 The deploy job alone gets `id-token: write`. The pinned Tailscale action joins the
 runner as an ephemeral device and removes it during cleanup. Existing tailnet policy
