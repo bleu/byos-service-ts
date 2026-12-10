@@ -567,6 +567,20 @@ class ComposeResolutionTests(unittest.TestCase):
             )
             self.assertEqual(entry["ports"][0]["target"], port)
 
+    def test_fynd_chain_selection_is_project_configured(self):
+        directory = self.root / "env/prod"
+        with (directory / ".env").open("a") as stream:
+            stream.write("FYND_HOST_PORT=30100\n")
+        (directory / ".env.fynd").write_text("TYCHO_API_KEY=dummy\n")
+        selected = ["postgres", "redis", "byos", "fynd"]
+        rendered = server.resolve(self.root, "prod", selected)
+        self.assertEqual(rendered["services"]["fynd"]["command"], ["serve", "--chain", "bsc", "--tycho-url", "tycho-fynd-bsc.propellerheads.xyz"])
+        with (directory / ".env").open("a") as stream:
+            stream.write("FYND_CHAIN=base\nFYND_TYCHO_URL=tycho-fynd-base.propellerheads.xyz\n")
+        rendered = server.resolve(self.root, "prod", selected)
+        self.assertEqual(rendered["services"]["fynd"]["command"], ["serve", "--chain", "base", "--tycho-url", "tycho-fynd-base.propellerheads.xyz"])
+        self.assertEqual(rendered["services"]["fynd"]["environment"]["TYCHO_API_KEY"], "dummy")
+
     def test_compose_file_adds_prefix_without_cli_project_override(self):
         # This direct Compose invocation includes every service, unlike resolve(),
         # so provide its complete env-file set on older CLIs as well.
