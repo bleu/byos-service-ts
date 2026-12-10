@@ -35,7 +35,7 @@ env/bnb-prod/
 ```
 
 Only files for active services are required. Every project that runs Fynd must
-explicitly set `FYND_CHAIN` and `FYND_TYCHO_URL` in its shared `.env`; neither has
+explicitly set `FYND_CHAIN` and `FYND_TYCHO_URL` in its `.env.fynd`; neither has
 a default. For BNB, set `FYND_CHAIN=bsc` and
 `FYND_TYCHO_URL=tycho-fynd-bsc.propellerheads.xyz`. For Base, use `base` and
 `tycho-fynd-base.propellerheads.xyz`, or a dedicated endpoint. Projects without
@@ -67,8 +67,10 @@ from them. Container listener ports must match the Compose targets.
 
 Service configuration is described in [the deployment guide](deploy.md),
 `.env.example`, `.env.fynd-subsolver.example`, and
-`.env.binance-subsolver.example`. Fynd's file may be empty if no custom options
-are needed. Do not copy secrets into documentation or commit them.
+`.env.binance-subsolver.example`. Fynd’s file must include `FYND_CHAIN` and
+`FYND_TYCHO_URL`. The startup shell expands them inside the container; they are
+not Compose interpolation inputs. Do not copy secrets into documentation or
+commit them.
 
 Compose interpolation and container env files are resolved per project in a clean
 environment. Env files use Compose dotenv syntax, never executable shell code.
@@ -341,8 +343,8 @@ Each directory needs `.env`, `.env.byos`, `.env.admin`, `.env.fynd`,
 `.env.fynd-subsolver` and `.env.binance-subsolver`.
 
 Set `FYND_CHAIN=base` and `FYND_TYCHO_URL=tycho-fynd-base.propellerheads.xyz`
-in each shared project `.env` (or your dedicated Base Tycho endpoint). Use distinct host ports in
-1–65535, and retain separate default project volumes. Supply `TYCHO_API_KEY`
+in each project’s `.env.fynd` (or your dedicated Base Tycho endpoint). Use distinct
+host ports in 1–65535, and retain separate default project volumes. Supply `TYCHO_API_KEY`
 and a dedicated Base `RPC_URL` in `.env.fynd` when needed. Set `CHAIN_ID=8453`
 in BYOS, admin and both sub-solvers. Base staging uses Base mainnet ETH too.
 

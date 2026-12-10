@@ -40,6 +40,7 @@ PORTS = {
 }
 # Infrastructure checks only; each application still validates its full Zod config at startup.
 REQUIRED = {
+    "fynd": ("FYND_CHAIN", "FYND_TYCHO_URL"),
     "byos": (
         "CHAIN_ID",
         "RPC_URL",
