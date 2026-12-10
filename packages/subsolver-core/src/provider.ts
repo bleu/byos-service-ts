@@ -21,6 +21,8 @@ export interface ProviderRoute {
 	/** Advertised output before slippage, used only to shortlist routes. */
 	expectedBuyAmount?: bigint;
 	minBuyAmount: bigint;
+	/** Upper bound for proposal expiry when the swap has an on-chain deadline. */
+	validUntil?: bigint;
 	interactions: ContractInteraction[];
 }
 

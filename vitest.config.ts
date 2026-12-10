@@ -73,6 +73,9 @@ export default defineConfig({
 			},
 			{
 				plugins: [yamlTextPlugin],
+				resolve: {
+					alias: { "@byos/subsolver-core": resolve("packages/subsolver-core/src/index.ts") },
+				},
 				test: {
 					name: "onchain",
 					root: "tests/onchain",

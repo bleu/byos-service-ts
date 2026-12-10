@@ -6,6 +6,7 @@
 		{ "path": "apps/byos" },
 		{ "path": "apps/baseline-subsolver" },
 		{ "path": "apps/fynd-subsolver" },
-		{ "path": "apps/binance-subsolver" }
+		{ "path": "apps/binance-subsolver" },
+		{ "path": "apps/frontier-subsolver" }
 	]
 }

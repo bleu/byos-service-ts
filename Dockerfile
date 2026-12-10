@@ -9,6 +9,7 @@ COPY apps/byos/package.json apps/byos/
 COPY apps/baseline-subsolver/package.json apps/baseline-subsolver/
 COPY apps/fynd-subsolver/package.json apps/fynd-subsolver/
 COPY apps/binance-subsolver/package.json apps/binance-subsolver/
+COPY apps/frontier-subsolver/package.json apps/frontier-subsolver/
 COPY apps/private-mm-subsolver/package.json apps/private-mm-subsolver/
 COPY packages/common/package.json packages/common/
 COPY packages/subsolver-core/package.json packages/subsolver-core/
@@ -53,6 +54,10 @@ COPY --from=build /app/packages/subsolver-core/node_modules packages/subsolver-c
 COPY --from=build /app/apps/binance-subsolver/dist apps/binance-subsolver/dist/
 COPY --from=build /app/apps/binance-subsolver/package.json apps/binance-subsolver/
 COPY --from=build /app/apps/binance-subsolver/node_modules apps/binance-subsolver/node_modules/
+# Frontier subsolver executable
+COPY --from=build /app/apps/frontier-subsolver/dist apps/frontier-subsolver/dist/
+COPY --from=build /app/apps/frontier-subsolver/package.json apps/frontier-subsolver/
+COPY --from=build /app/apps/frontier-subsolver/node_modules apps/frontier-subsolver/node_modules/
 # Private MM subsolver executable
 COPY --from=build /app/apps/private-mm-subsolver/dist apps/private-mm-subsolver/dist/
 COPY --from=build /app/apps/private-mm-subsolver/package.json apps/private-mm-subsolver/

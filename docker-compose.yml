@@ -44,6 +44,14 @@ services:
     profiles: ["binance-subsolver"]
     env_file: .env.binance-subsolver.example
 
+  frontier-subsolver:
+    build: .
+    command: ["node", "apps/frontier-subsolver/dist/index.js"]
+    profiles: ["frontier-subsolver"]
+    env_file: ${FRONTIER_ENV_FILE:-.env.frontier-subsolver.example}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:$${SOLVE_PORT:-3001}/healthz || exit 1"]
+
   fynd-subsolver:
     build: .
     command: ["node", "apps/fynd-subsolver/dist/index.js"]
