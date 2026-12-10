@@ -204,8 +204,8 @@ needed for this change.
 `.github/workflows/deploy.yml` calls the existing lint/test workflows after a push
 to `main`. Only after both succeed does the deployment job read environment
 secrets from `byos-deploy` and invoke the shared release command with `github.sha`.
-Configure `HETZNER_SSH_PRIVATE_KEY` and `DEPLOY_USER` there. The workflow targets
-`100.95.12.92` over Tailscale; the old `DEPLOY_HOST` secret is no longer used by CI. The
+Configure `HETZNER_SSH_PRIVATE_KEY`, `DEPLOY_HOST`, and `DEPLOY_USER` there.
+`DEPLOY_HOST` must contain the Generic's Tailscale address, not its public address. The
 SSH key must authorize the `bleu` account on Hetzner; the machine separately needs
 a read-only GitHub deploy key to fetch repository commits. Keep required reviewers
 and wait timers disabled, and allow `main` if branch restrictions are enabled.
@@ -230,7 +230,9 @@ allows `tag:ci-bleu` to reach SSH on `tag:bleu-shared`; do not assign the broade
 Missing identity variables fail before SSH with a configuration error.
 
 Both production and staging deploy automatically. `.github/ssh_known_hosts` pins the
-Generic's ED25519 host key, verified through the existing trusted SSH connection.
+Generic's ED25519 host key under the `bleu-generic-deploy` alias, verified through
+the existing trusted SSH connection. The runner maps the secret deployment host to
+this alias in its private SSH configuration; no host address is committed.
 Its fingerprint is `SHA256:qIixvnCNWzI5JL/f9yoQ5azlTt4IucFPsN3Qh5p8SdI`.
 When replacing the server, verify its new host key through a trusted channel before
 updating this file; do not disable host key checks or discover the key at deploy time.
