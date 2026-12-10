@@ -384,6 +384,68 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual((self.state / "applied.json").stat().st_mode & 0o777, 0o600)
 
 
+class DeploymentWiringTests(unittest.TestCase):
+    @staticmethod
+    def services(chain_id):
+        escrow = "0x" + "ab" * 20
+        factory = "0x" + "cd" * 20
+        settlement = "0x" + "ef" * 20
+        return {
+            "byos": {
+                "environment": {
+                    "CHAIN_ID": chain_id,
+                    "ESCROW_ADDRESS": escrow,
+                    "TRAMPOLINE_FACTORY": factory,
+                    "SETTLEMENT_ADDRESS": settlement,
+                }
+            },
+            "admin": {"environment": {"CHAIN_ID": chain_id, "ESCROW_ADDRESS": escrow}},
+            **{
+                service: {
+                    "environment": {
+                        "CHAIN_ID": chain_id,
+                        "TRAMPOLINE_FACTORY": factory,
+                        "GPV2_SETTLEMENT": settlement,
+                    }
+                }
+                for service in ("fynd-subsolver", "binance-subsolver")
+            },
+        }
+
+    def test_matching_configuration_is_independent_of_project_name_and_network(self):
+        for project in ("production", "sandbox", "custom-project"):
+            for chain_id in ("1", "56", "8453", "43114"):
+                with self.subTest(project=project, chain_id=chain_id):
+                    server.validate_deployment_wiring(project, self.services(chain_id))
+
+    def test_mismatched_configuration_is_rejected_on_every_network(self):
+        for project in ("production", "sandbox", "custom-project"):
+            for chain_id in ("1", "56", "8453", "43114"):
+                for service, field, message in (
+                    ("admin", "CHAIN_ID", "CHAIN_ID must match BYOS"),
+                    ("admin", "ESCROW_ADDRESS", "ESCROW_ADDRESS must match BYOS"),
+                    (
+                        "fynd-subsolver",
+                        "TRAMPOLINE_FACTORY",
+                        "TRAMPOLINE_FACTORY must match BYOS",
+                    ),
+                    (
+                        "binance-subsolver",
+                        "GPV2_SETTLEMENT",
+                        "GPV2_SETTLEMENT must match BYOS",
+                    ),
+                ):
+                    with self.subTest(
+                        project=project, chain_id=chain_id, service=service, field=field
+                    ):
+                        services = self.services(chain_id)
+                        services[service]["environment"][field] = (
+                            "999" if field == "CHAIN_ID" else "0x" + "11" * 20
+                        )
+                        with self.assertRaisesRegex(server.DeploymentError, message):
+                            server.validate_deployment_wiring(project, services)
+
+
 @unittest.skipUnless(
     shutil.which("docker"), "Docker Compose CLI required; daemon not needed"
 )
@@ -402,7 +464,10 @@ class ComposeResolutionTests(unittest.TestCase):
                 "BYOS_PUBLIC_HOST_PORT",
                 "BYOS_INTERNAL_HOST_PORT",
             ]
-            shared = f"POSTGRES_PASSWORD={project}password\nREDIS_PASSWORD={project}password\n"
+            shared = (
+                f"POSTGRES_PASSWORD={project}password\nREDIS_PASSWORD={project}password\n"
+                "FYND_CHAIN=bsc\nFYND_TYCHO_URL=tycho-fynd-bsc.propellerheads.xyz\n"
+            )
             shared += "\n".join(
                 f"{key}={30000 + index * 10 + n}" for n, key in enumerate(keys)
             )
@@ -567,6 +632,149 @@ class ComposeResolutionTests(unittest.TestCase):
             )
             self.assertEqual(entry["ports"][0]["target"], port)
 
+    def test_base_manifest_projects_resolve_with_independent_volumes(self):
+        declared = server.manifest(ROOT)
+        expected = [
+            "byos",
+            "admin",
+            "fynd",
+            "fynd-subsolver",
+            "binance-subsolver",
+            "postgres",
+            "redis",
+        ]
+        rendered_projects = []
+        for index, project in enumerate(("base-staging", "base-prod")):
+            self.assertEqual(declared[project], expected)
+            directory = self.root / "env" / project
+            directory.mkdir(parents=True)
+            port_keys = [
+                "POSTGRES_HOST_PORT",
+                "REDIS_HOST_PORT",
+                "BYOS_PUBLIC_HOST_PORT",
+                "BYOS_INTERNAL_HOST_PORT",
+                "ADMIN_HOST_PORT",
+                "FYND_HOST_PORT",
+                "FYND_SUBSOLVER_HOST_PORT",
+                "BINANCE_SUBSOLVER_HOST_PORT",
+            ]
+            shared = "POSTGRES_PASSWORD=dummy\nREDIS_PASSWORD=dummy\nFYND_CHAIN=base\nFYND_TYCHO_URL=tycho-fynd-base.propellerheads.xyz\n"
+            shared += "\n".join(
+                f"{key}={42000 + index * 10 + offset}"
+                for offset, key in enumerate(port_keys)
+            )
+            (directory / ".env").write_text(shared + "\n")
+            (directory / ".env.fynd").write_text("TYCHO_API_KEY=dummy\n")
+            for service in ("byos", "admin", "fynd-subsolver", "binance-subsolver"):
+                values = {key: "dummy" for key in server.REQUIRED[service]}
+                values.update(
+                    {
+                        "CHAIN_ID": "8453",
+                        "ESCROW_ADDRESS": f"0x{index + 1:040x}",
+                        "TRAMPOLINE_FACTORY": f"0x{index + 3:040x}",
+                        "SETTLEMENT_ADDRESS": f"0x{index + 5:040x}",
+                        "GPV2_SETTLEMENT": f"0x{index + 5:040x}",
+                        "DISCOVERY_METHOD": "solve",
+                        "SUBSOLVER_BEARER": "dummy",
+                        "SOLVE_PORT": (
+                            "3002" if service == "binance-subsolver" else "3001"
+                        ),
+                    }
+                )
+                (directory / f".env.{service}").write_text(
+                    "\n".join(f"{key}={value}" for key, value in values.items())
+                )
+            rendered = server.resolve(self.root, project, expected)
+            rendered_projects.append(rendered)
+            self.assertEqual(rendered["name"], f"byos-{project}")
+            self.assertEqual(set(rendered["services"]), set(expected))
+            self.assertEqual(
+                rendered["services"]["fynd"]["command"],
+                [
+                    "serve",
+                    "--chain",
+                    "base",
+                    "--tycho-url",
+                    "tycho-fynd-base.propellerheads.xyz",
+                ],
+            )
+            for volume in ("postgres-data", "redis-data"):
+                self.assertEqual(
+                    rendered["volumes"][volume]["name"], f"byos-{project}_{volume}"
+                )
+        bindings = [r["services"]["byos"]["environment"] for r in rendered_projects]
+        self.assertNotEqual(
+            bindings[0]["ESCROW_ADDRESS"], bindings[1]["ESCROW_ADDRESS"]
+        )
+
+    def test_fynd_chain_selection_is_project_configured(self):
+        directory = self.root / "env/prod"
+        with (directory / ".env").open("a") as stream:
+            stream.write("FYND_HOST_PORT=30100\n")
+        (directory / ".env.fynd").write_text("TYCHO_API_KEY=dummy\n")
+        selected = ["postgres", "redis", "byos", "fynd"]
+        rendered = server.resolve(self.root, "prod", selected)
+        self.assertEqual(
+            rendered["services"]["fynd"]["command"],
+            [
+                "serve",
+                "--chain",
+                "bsc",
+                "--tycho-url",
+                "tycho-fynd-bsc.propellerheads.xyz",
+            ],
+        )
+        with (directory / ".env").open("a") as stream:
+            stream.write(
+                "FYND_CHAIN=base\nFYND_TYCHO_URL=tycho-fynd-base.propellerheads.xyz\n"
+            )
+        rendered = server.resolve(self.root, "prod", selected)
+        self.assertEqual(
+            rendered["services"]["fynd"]["command"],
+            [
+                "serve",
+                "--chain",
+                "base",
+                "--tycho-url",
+                "tycho-fynd-base.propellerheads.xyz",
+            ],
+        )
+        self.assertEqual(
+            rendered["services"]["fynd"]["environment"]["TYCHO_API_KEY"], "dummy"
+        )
+
+    def test_fynd_settings_are_required_for_every_project(self):
+        directory = self.root / "env/prod"
+        shared_file = directory / ".env"
+        original = shared_file.read_text() + "FYND_HOST_PORT=30100\n"
+        (directory / ".env.fynd").write_text("TYCHO_API_KEY=dummy\n")
+        selected = ["postgres", "redis", "byos", "fynd"]
+        for key in ("FYND_CHAIN", "FYND_TYCHO_URL"):
+            for replacement in (None, ""):
+                with self.subTest(key=key, replacement=replacement):
+                    lines = [
+                        line
+                        for line in original.splitlines()
+                        if not line.startswith(f"{key}=")
+                    ]
+                    if replacement is not None:
+                        lines.append(f"{key}={replacement}")
+                    shared_file.write_text("\n".join(lines) + "\n")
+                    with patch.dict(os.environ, {key: "ambient-value"}):
+                        with self.assertRaisesRegex(
+                            server.DeploymentError, "docker command failed"
+                        ):
+                            server.resolve(self.root, "prod", selected)
+        # The same project still resolves without Fynd or its settings.
+        shared_file.write_text(
+            "\n".join(
+                line
+                for line in original.splitlines()
+                if not line.startswith(("FYND_CHAIN=", "FYND_TYCHO_URL="))
+            )
+        )
+        server.resolve(self.root, "prod", ["postgres", "redis", "byos"])
+
     def test_compose_file_adds_prefix_without_cli_project_override(self):
         # This direct Compose invocation includes every service, unlike resolve(),
         # so provide its complete env-file set on older CLIs as well.
@@ -688,11 +896,13 @@ class BootstrapRevisionTests(unittest.TestCase):
         self.run_git("-C", str(self.root), "config", "user.name", "Deployment Test")
         server_dir = self.root / "scripts/deployment"
         server_dir.mkdir(parents=True)
-        (server_dir / "server.py").write_text("""import json, subprocess, sys
+        (server_dir / "server.py").write_text(
+            """import json, subprocess, sys
 from pathlib import Path
 sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
 Path(sys.argv[1], 'bootstrap-result.json').write_text(json.dumps({'sha': sha, 'args': sys.argv[2:]}))
-""")
+"""
+        )
         (self.root / "version").write_text("first")
         self.run_git("-C", str(self.root), "add", ".")
         self.run_git("-C", str(self.root), "commit", "--quiet", "-m", "first")
