@@ -22,12 +22,32 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: byos-deploy
+    permissions:
+      contents: read
+      id-token: write
     env:
-      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_HOST: 100.95.12.92
       DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
       DEPLOY_SHA: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
+      - name: Check Tailscale identity configuration
+        env:
+          TAILSCALE_CLIENT_ID: ${{ vars.TAILSCALE_CLIENT_ID }}
+          TAILSCALE_AUDIENCE: ${{ vars.TAILSCALE_AUDIENCE }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$TAILSCALE_CLIENT_ID" || -z "$TAILSCALE_AUDIENCE" ]]; then
+            echo "::error::Configure TAILSCALE_CLIENT_ID and TAILSCALE_AUDIENCE in the byos-deploy environment; see docs/deployment-env.md."
+            exit 1
+          fi
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          oauth-client-id: ${{ vars.TAILSCALE_CLIENT_ID }}
+          audience: ${{ vars.TAILSCALE_AUDIENCE }}
+          tags: tag:ci-bleu
+          hostname: byos-deploy-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Set up SSH
         env:
           HETZNER_SSH_PRIVATE_KEY: ${{ secrets.HETZNER_SSH_PRIVATE_KEY }}
@@ -39,6 +59,10 @@ jobs:
           install -d -m 700 ~/.ssh
           printf '%s\n' "$HETZNER_SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -T 15 -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+          install -m 600 .github/ssh_known_hosts ~/.ssh/known_hosts
+      - name: Verify private SSH access
+        run: |
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
+            "$DEPLOY_USER@$DEPLOY_HOST" true
       - name: Build and deploy the tested revision on Hetzner
         run: bash scripts/release-remote.sh "$DEPLOY_SHA" --all
