@@ -19,14 +19,15 @@
 
 import {
 	BUY_ETH_ADDRESS,
-	byosDomain,
 	computeInteractionsHash,
 	Erc20Abi,
 	encodeSettle,
 	GPv2SettlementAbi,
 	hashProposalData,
 	OrderKind,
+	readByosDomain,
 	SigningScheme,
+	TrampolineAbi,
 	TrampolineFactoryAbi,
 } from "@byos/common";
 import {
@@ -36,6 +37,7 @@ import {
 	decodeFunctionData,
 	encodeFunctionData,
 	type Hex,
+	hashDomain,
 	http,
 	keccak256,
 	parseAbi,
@@ -90,6 +92,51 @@ describe.skipIf(!ENABLED)("on-chain settlement", () => {
 
 	afterAll(() => {
 		chain?.cleanup();
+	});
+
+	it("discovers instance fields whose hash matches the deployed separator", async () => {
+		const publicClient = createPublicClient({ chain: foundry, transport: http(chain.rpcUrl) });
+		const key = chain.keys[0];
+		if (!key) throw new Error("Missing funded fixture account");
+		const account = privateKeyToAccount(key);
+		const wallet = createWalletClient({ chain: foundry, transport: http(chain.rpcUrl), account });
+		await publicClient.waitForTransactionReceipt({
+			hash: await wallet.writeContract({
+				address: chain.trampolineFactory,
+				abi: TrampolineFactoryAbi,
+				functionName: "ensureDeployed",
+				args: [account.address],
+			}),
+		});
+		const instance = await publicClient.readContract({
+			address: chain.trampolineFactory,
+			abi: TrampolineFactoryAbi,
+			functionName: "addressOf",
+			args: [account.address],
+		});
+		const domain = await readByosDomain(publicClient, instance);
+		const separator = await publicClient.readContract({
+			address: instance,
+			abi: TrampolineAbi,
+			functionName: "DOMAIN_SEPARATOR",
+		});
+		expect(domain.verifyingContract?.toLowerCase()).toBe(instance.toLowerCase());
+		expect(
+			hashDomain<Record<string, unknown>>({
+				domain,
+				types: {
+					EIP712Domain: [
+						{ name: "name", type: "string" },
+						{ name: "version", type: "string" },
+						{ name: "chainId", type: "uint256" },
+						{ name: "verifyingContract", type: "address" },
+					],
+				},
+			}),
+		).toBe(separator);
+		const apiDomain = await readByosDomain(publicClient, chain.trampolineFactory);
+		expect(apiDomain.chainId).toBe(domain.chainId);
+		expect(apiDomain.verifyingContract?.toLowerCase()).toBe(chain.trampolineFactory.toLowerCase());
 	});
 
 	it.each([false, true])(
@@ -194,7 +241,7 @@ describe.skipIf(!ENABLED)("on-chain settlement", () => {
 			};
 			const signature = await subSolver.sign({
 				hash: hashProposalData(
-					byosDomain(foundry.id, chain.trampolineFactory),
+					await readByosDomain(publicClient, trampoline),
 					proposal,
 					computeInteractionsHash(route),
 				),

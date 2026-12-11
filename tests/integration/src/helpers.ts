@@ -73,6 +73,11 @@ export const MAX_PROPOSAL_LIFETIME_SECS = 300;
 
 export const DOMAIN = byosDomain(CHAIN_ID, TRAMPOLINE_FACTORY);
 
+/** Deterministic stand-in for factory.addressOf in mocked-blockchain integration tests. */
+export function proposalDomainFor(subSolver: Address) {
+	return byosDomain(CHAIN_ID, `0x${keccak256(subSolver.toLowerCase() as Hex).slice(-40)}`);
+}
+
 // Anvil default accounts
 export const SIGNER_KEY =
 	"0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80" as Hex;
@@ -142,6 +147,8 @@ export async function createTestApp(overrides: TestAppOverrides = {}): Promise<T
 
 	const appCtx = {
 		db: ctx.db,
+		apiDomain: DOMAIN,
+		proposalDomain: async (subSolver: Address) => proposalDomainFor(subSolver),
 		chainId: CHAIN_ID,
 		trampolineFactory: TRAMPOLINE_FACTORY,
 		maxProposalLifetimeSecs: MAX_PROPOSAL_LIFETIME_SECS,
@@ -208,9 +215,15 @@ export async function signAndSubmitProposal(app: Hono, overrides?: ProposalOverr
 		validUntil,
 		nonce,
 	};
-	const signature = await signProposal(SIGN_FN, DOMAIN, proposal, interactions);
+	const signature = await signProposal(
+		SIGN_FN,
+		proposalDomainFor(SIGNER_ACCOUNT.address),
+		proposal,
+		interactions,
+	);
 
 	const body = {
+		subSolverAddress: SIGNER_ACCOUNT.address,
 		orderUid,
 		sellToken,
 		buyToken,

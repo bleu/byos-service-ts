@@ -141,7 +141,7 @@ All configuration is via environment variables. See [`.env.example`](.env.exampl
 Required:
 - `DATABASE_URL` — PostgreSQL connection string
 - `REDIS_URL` — Redis connection string (default: `redis://localhost:6379`)
-- `CHAIN_ID` — Ethereum chain ID for EIP-712 domain
+- `CHAIN_ID` — execution network chain ID; signing uses the deployment-time chain ID returned by ERC-5267
 - `TRAMPOLINE_FACTORY` — TrampolineFactory contract address
 
 Optional (enables blockchain validation):
@@ -199,3 +199,11 @@ actual authorization rather than the dummy authenticator override.
 General Atomic Bundle wrapper orders are currently rejected as `UnsupportedOrder`
 and skipped by `/solve`; support for the dedicated flash loan router does not imply
 support for `wrappedSettle` chains.
+
+## Proposal signing domains
+
+Proposal signers use their Trampoline instance's `eip712Domain()`, with that instance as `verifyingContract`. `readByosDomain` reads the frozen fields; `makeProposalDomainResolver` resolves the instance from the configured factory. Do not substitute the current RPC chain ID after a fork. Every proposal POST requires `subSolverAddress`, including EOA proposals, so the service can resolve the domain before verifying the signature.
+
+API read and HTTP cancellation signatures use the factory's `eip712Domain()` instead. The factory has no `domainSeparator()` hash getter; only instances expose `DOMAIN_SEPARATOR()`. The domain version (`0.1`) identifies signing compatibility rather than the BYOS application release.
+
+Roll out the instance-domain contracts, service, and sub-solvers together on a new deployment generation. Update addresses and re-sign proposals. Revoke every old-generation Escrow submitter to retire the old instances; redeploying alone does not revoke old signatures. The shared specification documents the migration procedure.

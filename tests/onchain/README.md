@@ -9,6 +9,7 @@ contract.
 | Test | Status |
 |------|--------|
 | Chain fixture boots with BYOS contracts | Implemented |
+| ERC-5267 instance fields hash to the deployed DOMAIN_SEPARATOR | Implemented |
 | Sub-solver presignature simulation with real balances and approvals, no user signature | Implemented |
 | Partial fill settlement (50% + 30%) | Implemented |
 | Native-buy payout through trampoline and unwrap (full and partial fills) | Implemented |
@@ -38,12 +39,20 @@ contract.
    [byos-contracts](https://github.com/bleu/byos-contracts)). The HooksTrampoline
    bytecode is in `artifacts/HooksTrampoline.json`.
 
-   Regenerate the Escrow artifact from the contracts submodule pinned by
-   offline-mode when its embedded Trampoline interface changes:
+   `Escrow.json` records its contracts repository and source commit in `source`.
+   This instance-domain update targets [contracts PR #49](https://github.com/bleu/byos-contracts/pull/49).
+   Regenerate from that exact clean contracts checkout when its embedded Trampoline changes;
+   refresh `packages/common/testdata/proposal-eip712.json` from the same checkout's
+   `test/vectors/proposal-eip712.json` after running the vector generator.
+
+   For example, with `BYOS_CONTRACTS_DIR` pointing to the desired contracts checkout:
 
    ```sh
-   forge build --root offline-mode/modules/byos-contracts
-   jq '{abi, bytecode}' offline-mode/modules/byos-contracts/out/Escrow.sol/Escrow.json > tests/onchain/artifacts/Escrow.json
+   forge build --root "$BYOS_CONTRACTS_DIR"
+   contracts_commit=$(git -C "$BYOS_CONTRACTS_DIR" rev-parse HEAD)
+   jq --arg commit "$contracts_commit" \
+     '{source: {repository: "https://github.com/bleu/byos-contracts", commit: $commit}, abi, bytecode}' \
+     "$BYOS_CONTRACTS_DIR/out/Escrow.sol/Escrow.json" > tests/onchain/artifacts/Escrow.json
    pnpm exec biome format --write tests/onchain/artifacts/Escrow.json
    ```
 

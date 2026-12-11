@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { byosDomain } from "@byos/common";
+import { type byosDomain, readByosDomain } from "@byos/common";
 import { randomNonce } from "@byos/subsolver-core";
 import pino from "pino";
 import type { Address, Hex } from "viem";
@@ -171,7 +171,8 @@ async function main() {
 	logger.info({ trampoline, subSolver: account.address }, "resolved trampoline");
 
 	// EIP-712 domain
-	const domain = byosDomain(config.toml.chainId, config.toml.trampolineFactory);
+	const domain = await readByosDomain(publicClient, trampoline);
+	const apiDomain = await readByosDomain(publicClient, config.toml.trampolineFactory);
 
 	// Sign function
 	// biome-ignore lint/suspicious/noExplicitAny: viem overloaded signTypedData types
@@ -179,7 +180,7 @@ async function main() {
 
 	// Clients
 	const orderbook = new OrderbookClient(config.orderBookUrl);
-	const byos = new ByosClient(config.byosUrl, domain, signFn);
+	const byos = new ByosClient(config.byosUrl, apiDomain, signFn, account.address);
 	// Subsolver
 	const subsolver = new Subsolver(
 		config,

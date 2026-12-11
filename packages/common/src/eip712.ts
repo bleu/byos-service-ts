@@ -49,7 +49,7 @@ export const readAuthTypes = {
 
 // --- Domain ---
 
-/** Builds the BYOS EIP-712 domain for a specific chain and TrampolineFactory. */
+/** Builds the BYOS EIP-712 domain for a frozen chain ID and verifying contract (instance for proposals, factory for API auth). */
 export function byosDomain(chainId: number, verifyingContract: Address): TypedDataDomain {
 	return {
 		name: DOMAIN_NAME,

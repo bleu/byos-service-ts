@@ -51,6 +51,7 @@ describe("DTO schemas", () => {
 				validUntil: "1750000000",
 				nonce: "0",
 				signature: `0x${"ab".repeat(65)}`,
+				subSolverAddress: "0x1111111111111111111111111111111111111111",
 			});
 			expect(result.success).toBe(true);
 		});
@@ -78,6 +79,7 @@ describe("DTO schemas", () => {
 				validUntil: "1750000000",
 				nonce: "0",
 				signature: `0x${"ab".repeat(65)}`,
+				subSolverAddress: "0x1111111111111111111111111111111111111111",
 			});
 			expect(result.success).toBe(false);
 		});
@@ -204,6 +206,7 @@ describe("wire grammar", () => {
 		validUntil: "1750000000",
 		nonce: "0",
 		signature: `0x${"ab".repeat(65)}`,
+		subSolverAddress: "0x1111111111111111111111111111111111111111",
 	};
 
 	function accepts(overrides: Record<string, unknown>): boolean {
@@ -213,6 +216,12 @@ describe("wire grammar", () => {
 	function withCallData(callData: string) {
 		return { interactions: [{ ...valid.interactions[0], callData }] };
 	}
+
+	it("requires a declared sub-solver to select the instance signing domain", () => {
+		expect(accepts({})).toBe(true);
+		expect(accepts({ subSolverAddress: undefined })).toBe(false);
+		expect(accepts({ subSolverAddress: "0x1234" })).toBe(false);
+	});
 
 	it("hex accepts a bare prefix as empty", () => {
 		// An interaction with no calldata is a plain value transfer.

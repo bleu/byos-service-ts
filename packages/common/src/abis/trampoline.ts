@@ -19,6 +19,28 @@ export const interactionComponents = [
 export const TrampolineAbi = [
 	{
 		type: "function",
+		name: "DOMAIN_SEPARATOR",
+		inputs: [],
+		outputs: [{ name: "_domainSeparator", type: "bytes32" }],
+		stateMutability: "view",
+	},
+	{
+		type: "function",
+		name: "eip712Domain",
+		inputs: [],
+		outputs: [
+			{ name: "fields", type: "bytes1" },
+			{ name: "name", type: "string" },
+			{ name: "version", type: "string" },
+			{ name: "chainId", type: "uint256" },
+			{ name: "verifyingContract", type: "address" },
+			{ name: "salt", type: "bytes32" },
+			{ name: "extensions", type: "uint256[]" },
+		],
+		stateMutability: "view",
+	},
+	{
+		type: "function",
 		name: "execute",
 		inputs: [
 			{ name: "_proposal", type: "tuple", components: proposalComponents },

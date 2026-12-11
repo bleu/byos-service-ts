@@ -4,7 +4,7 @@ import { keccak256 } from "viem";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	createTestApp,
-	DOMAIN,
+	proposalDomainFor,
 	SIGN_FN,
 	SIGNER_ACCOUNT,
 	stubAuctionForOrder,
@@ -57,7 +57,7 @@ function digestForBody(body: ReturnType<typeof makeBody>): Hex {
 	const interactions = INTERACTIONS;
 	const interactionsHash = computeInteractionsHash(interactions);
 	return hashProposalData(
-		DOMAIN,
+		proposalDomainFor(body.subSolverAddress ?? SIGNER_ACCOUNT.address),
 		{
 			orderUidHash: keccak256(ORDER_UID),
 			sellToken: SELL_TOKEN,
@@ -103,7 +103,12 @@ describe("EIP-1271 contract sub-solvers", () => {
 				validUntil,
 				nonce: n,
 			};
-			const sig = await signProposal(SIGN_FN, DOMAIN, proposal, INTERACTIONS);
+			const sig = await signProposal(
+				SIGN_FN,
+				proposalDomainFor(SIGNER_ACCOUNT.address),
+				proposal,
+				INTERACTIONS,
+			);
 
 			const resp = await app.publicApp.request("/proposals", {
 				method: "POST",

@@ -1,15 +1,15 @@
 import {
-	byosDomain,
 	createProposalRequestSchema,
 	type Eip1271Verifier,
 	hashProposalData,
+	type ProposalDomainResolver,
 	recoverCanceller,
 	recoverProposer,
 	recoverReader,
 } from "@byos/common";
 import { Hono } from "hono";
 import type { Logger } from "pino";
-import type { Address } from "viem";
+import type { Address, TypedDataDomain } from "viem";
 // @ts-expect-error — tsup loader: { '.yml': 'text' } inlines this as a string at build time
 import _openapiYaml from "../../../openapi.yml";
 import type { Db } from "../../db/index.js";
@@ -43,6 +43,8 @@ export interface RoutesConfig {
 	db: Db;
 	chainId: number;
 	trampolineFactory: Address;
+	apiDomain: TypedDataDomain;
+	proposalDomain: ProposalDomainResolver;
 	maxProposalLifetimeSecs: number;
 	cL: bigint;
 	onAuditEvent: (event: AuditEvent) => void;
@@ -94,7 +96,7 @@ function candidateForResponse(candidate: Candidate) {
 
 export function createPublicRoutes(config: RoutesConfig) {
 	const app = new Hono();
-	const domain = byosDomain(config.chainId, config.trampolineFactory);
+	const domain = config.apiDomain;
 	const log = config.logger?.child({ component: "ingestion" });
 
 	app.get("/healthz", (c) => c.json({ status: "ok" }));
@@ -124,73 +126,50 @@ export function createPublicRoutes(config: RoutesConfig) {
 			throw new AppError(Kind.BadRequest, "Failed to parse proposal fields");
 		}
 
-		// Resolve sub-solver address. For EOA signers, recover it from the ECDSA
-		// signature. For contract signers (`subSolverAddress` present), try ECDSA
-		// first (covers EOAs that declare their address); if that misses, fall back
-		// to an EIP-1271 on-chain call. See ADR-0020.
-		let subSolver: Address;
-		if (parsed.subSolverAddress === undefined) {
-			// Existing EOA path — no change.
-			try {
-				subSolver = await recoverProposer(
-					parsed.signature,
-					domain,
-					{
-						orderUidHash: parsed.orderUidHash,
-						sellToken: parsed.sellToken,
-						buyToken: parsed.buyToken,
-						sellAmount: parsed.sellAmount,
-						minBuyAmount: parsed.minBuyAmount,
-						quoteBuyAmount: parsed.quoteBuyAmount,
-						validUntil: parsed.validUntil,
-						nonce: parsed.nonce,
-					},
-					parsed.interactionsHash,
-				);
-			} catch {
-				throw new AppError(Kind.SignatureRecoveryFailed);
-			}
-		} else {
-			// Contract signer path. Try ECDSA first — no RPC, covers EOAs that
-			// opt in to declaring their address.
-			const proposalData = {
-				orderUidHash: parsed.orderUidHash,
-				sellToken: parsed.sellToken,
-				buyToken: parsed.buyToken,
-				sellAmount: parsed.sellAmount,
-				minBuyAmount: parsed.minBuyAmount,
-				quoteBuyAmount: parsed.quoteBuyAmount,
-				validUntil: parsed.validUntil,
-				nonce: parsed.nonce,
-			};
-			let ecdsaMatched = false;
-			try {
-				const recovered = await recoverProposer(
-					parsed.signature,
-					domain,
-					proposalData,
-					parsed.interactionsHash,
-				);
-				ecdsaMatched = recovered.toLowerCase() === parsed.subSolverAddress.toLowerCase();
-			} catch {
-				// Signature is not a valid 65-byte ECDSA sig; fall through to EIP-1271.
-			}
+		// The declared identity determines the instance before signature verification.
+		let proposalDomain: TypedDataDomain;
+		try {
+			proposalDomain = await config.proposalDomain(parsed.subSolverAddress);
+		} catch (err) {
+			log?.warn({ err }, "proposal signing domain unavailable");
+			throw new AppError(Kind.ServiceUnavailable, "Proposal signing domain unavailable");
+		}
+		const subSolver = parsed.subSolverAddress;
+		// Verify against the resolved instance domain; EIP-1271 uses the same digest.
+		const proposalData = {
+			orderUidHash: parsed.orderUidHash,
+			sellToken: parsed.sellToken,
+			buyToken: parsed.buyToken,
+			sellAmount: parsed.sellAmount,
+			minBuyAmount: parsed.minBuyAmount,
+			quoteBuyAmount: parsed.quoteBuyAmount,
+			validUntil: parsed.validUntil,
+			nonce: parsed.nonce,
+		};
+		let ecdsaMatched = false;
+		try {
+			const recovered = await recoverProposer(
+				parsed.signature,
+				proposalDomain,
+				proposalData,
+				parsed.interactionsHash,
+			);
+			ecdsaMatched = recovered.toLowerCase() === parsed.subSolverAddress.toLowerCase();
+		} catch {
+			// Signature is not a valid 65-byte ECDSA sig; fall through to EIP-1271.
+		}
 
-			if (ecdsaMatched) {
-				subSolver = parsed.subSolverAddress;
-			} else {
-				// ECDSA didn't match — try EIP-1271 on-chain call.
-				if (!config.verifyEip1271) {
-					throw new AppError(Kind.Eip1271NotAvailable);
-				}
-				const digest = hashProposalData(domain, proposalData, parsed.interactionsHash);
-				const valid = await config
-					.verifyEip1271(parsed.subSolverAddress, digest, parsed.signature)
-					.catch(() => false);
-				if (!valid) {
-					throw new AppError(Kind.SignatureRecoveryFailed);
-				}
-				subSolver = parsed.subSolverAddress;
+		if (!ecdsaMatched) {
+			// ECDSA didn't match — try EIP-1271 on-chain call.
+			if (!config.verifyEip1271) {
+				throw new AppError(Kind.Eip1271NotAvailable);
+			}
+			const digest = hashProposalData(proposalDomain, proposalData, parsed.interactionsHash);
+			const valid = await config
+				.verifyEip1271(parsed.subSolverAddress, digest, parsed.signature)
+				.catch(() => false);
+			if (!valid) {
+				throw new AppError(Kind.SignatureRecoveryFailed);
 			}
 		}
 

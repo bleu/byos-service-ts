@@ -16,21 +16,17 @@ Previously, the Trampoline accepted only EOA sub-solvers: `_verifySignature` rec
 
 After the contracts change, `SUB_SOLVER` can be a smart contract that implements EIP-1271. The service must verify such signatures before admission.
 
-### Why `subSolverAddress` is a required field for contract signers
+### Why `subSolverAddress` is required for every proposal
 
-For ECDSA: `recoverTypedDataAddress(digest, signature)` is a pure function — no blockchain state needed — that returns the signer's address as output. The service learns the sub-solver address from the signature itself.
-
-For EIP-1271: verification is a forward call — `subSolverAddress.isValidSignature(digest, signature)`. You must know *which contract to call* before you can verify. The signature bytes alone carry no address. There is no equivalent of `ecrecover` that returns a contract address from an EIP-1271 signature.
-
-Consequence: a sub-solver using a contract signer must include a `subSolverAddress` field in the POST body. This is a protocol necessity, not a design choice.
+EIP-1271 requires knowing which contract to call. Instance-scoped proposal domains now also require the EOA identity before verification: the service must resolve that identity's Trampoline before it can calculate the digest used by ECDSA recovery. Requiring an address only for contract signers was replaced after audit finding L1; all proposals now declare `subSolverAddress`. The declaration selects a domain but is not itself authentication.
 
 ### Why ECDSA is tried first when `subSolverAddress` is declared
 
-When `subSolverAddress` is present, the service first attempts ECDSA recovery. If the recovered address matches the declared address, no RPC call is made — this covers EOA sub-solvers who opt in to declaring their address, and is consistent with what OpenZeppelin's `SignatureChecker` does internally. Only if ECDSA fails does the service fall back to the EIP-1271 on-chain call.
+After resolving the instance domain, the service first attempts ECDSA recovery. If the recovered address matches the declared address, no RPC call is made — this covers EOA sub-solvers who declare their address, and is consistent with what OpenZeppelin's `SignatureChecker` does internally. Only if ECDSA fails does the service fall back to the EIP-1271 on-chain call.
 
 ### Why EIP-1271 verification is on the request path
 
-The contract-level check is one `eth_call`. This is cheaper by two orders of magnitude than simulation, and far simpler than deferred verification: if EIP-1271 verification is deferred to the background validator, the service accepts and stores proposals under an unverified identity, and the escrow floor gate and whitelist run against an untrusted address. The latency cost (one `eth_call`, ~50–100 ms) applies only to contract sub-solvers and only when ECDSA does not match. EOA sub-solvers are entirely unaffected.
+The contract-level check is one `eth_call`. This is cheaper by two orders of magnitude than simulation, and far simpler than deferred verification: if EIP-1271 verification is deferred to the background validator, the service accepts and stores proposals under an unverified identity, and the escrow floor gate and whitelist run against an untrusted address. The latency cost (one `eth_call`, ~50–100 ms) applies only to contract sub-solvers and only when ECDSA does not match. Both signer types also require instance-domain discovery via RPC; `/solve` still performs no such calls.
 
 ADR-0001's "no RPC on the request path" principle was established to keep simulation and escrow RPC calls off the hot path — not to prohibit all RPC. A targeted `eth_call` for contract signature verification is a distinct, narrower case.
 
@@ -40,39 +36,22 @@ When `SUB_SOLVER` is a mutable contract (e.g. a Gnosis Safe with a rotating owne
 
 ## Decision
 
-### API change: optional `subSolverAddress` field
+### API change: required `subSolverAddress` field
 
-`POST /proposals` gains an optional `subSolverAddress` field (EVM address, hex). Backward compatible: omitting it is the existing behavior.
-
-| `subSolverAddress` absent | `subSolverAddress` present |
-|---|---|
-| Signature must be exactly 65 bytes | Signature may be 1–4096 bytes |
-| ECDSA recovery only | ECDSA attempted first; EIP-1271 as fallback |
-| Sub-solver address recovered from signature | Sub-solver address is `subSolverAddress` |
+Every `POST /proposals` includes `subSolverAddress` (an EVM address). Signature bytes may be variable length for EIP-1271. EOA clients must update their request bodies as well as their proposal domains.
 
 ### Verification logic (request path)
 
-```
-if subSolverAddress absent:
-    subSolver = ecrecover(digest, signature)   // throws → SignatureRecoveryFailed
+1. Resolve `factory.addressOf(subSolverAddress)` using the configured factory, then read that instance's ERC-5267 domain. Never accept an arbitrary verifying contract from the request.
+2. Calculate the proposal digest using the returned frozen chain ID and instance address.
+3. Attempt ECDSA recovery. If it equals the declared address, continue with that verified identity.
+4. Otherwise call `isValidSignature` at the declared address using the same digest. Failure rejects the proposal; missing verifier configuration returns 503.
 
-if subSolverAddress present:
-    recovered = ecrecover(digest, signature)   // may throw; OK
-    if recovered == subSolverAddress:
-        subSolver = subSolverAddress           // EOA fast path, no RPC
-    else:
-        if verifyEip1271 not configured:
-            throw Eip1271NotAvailable
-        ok = verifyEip1271(subSolverAddress, digest, signature)  // eth_call
-        if ok:
-            subSolver = subSolverAddress
-        else:
-            throw SignatureRecoveryFailed
-```
+Reads and HTTP cancellations retain the factory domain. The factory exposes its domain fields but no domain hash getter.
 
 ### Injectability
 
-The on-chain EIP-1271 call is injected via `verifyEip1271?: Eip1271Verifier` on `PublicAppContext` (and forwarded to `RoutesConfig`). In production it wraps `publicClient.readContract`. In integration tests it is a mock function. When absent, any proposal that needs EIP-1271 is rejected with `Eip1271NotAvailable` (503-mapped, so clients retry rather than treating it as a permanent failure).
+The on-chain EIP-1271 call is injected via `verifyEip1271?: Eip1271Verifier` on `PublicAppContext` (and forwarded to `RoutesConfig`). Production wires it with `makeEip1271Verifier(publicClient)`; it wraps `publicClient.readContract`. In integration tests it is a mock function. When absent, any proposal that needs EIP-1271 is rejected with `Eip1271NotAvailable` (503-mapped, so clients retry rather than treating it as a permanent failure).
 
 ### New error kind: `Eip1271NotAvailable`
 
@@ -81,12 +60,12 @@ Added alongside the existing `Kind` values. HTTP 503. Signals that the service i
 ## Alternatives considered
 
 - **Deferred EIP-1271 verification (background validator).** Keeps the request path RPC-free. Rejected: proposal accepted under unverified identity, escrow floor gate and whitelist run against a potentially arbitrary address, and the sub-solver gets no fast rejection — they only learn on the validator tick. The on-chain check is one `eth_call`; the cost asymmetry strongly favors inline.
-- **Always declare `subSolverAddress` (break existing API).** Simplifies the code — one path for everyone. Rejected: it's a breaking change with no benefit for EOA sub-solvers.
-- **Auto-detect contract via `eth_getCode` before ECDSA.** Check whether `subSolverAddress` has code, then choose the path. Adds an extra RPC call on the hot path even for EOA declarations. Rejected — ECDSA-first is cheaper and covers the EOA case with zero RPC.
+- **Keep `subSolverAddress` optional for EOAs.** Rejected after audit L1: the service cannot select the instance-scoped domain before it knows which sub-solver to resolve.
+- **Auto-detect contract via `eth_getCode` before ECDSA.** Check whether `subSolverAddress` has code, then choose the path. Adds an extra RPC call on the hot path even for EOA declarations. Rejected — ECDSA-first avoids a separate code lookup after instance-domain discovery.
 
 ## Consequences
 
-- **EOA sub-solvers are unaffected.** The existing ECDSA path is unchanged. No migration.
-- **Contract sub-solvers must include `subSolverAddress` in every proposal.** This is the sub-solver's identity for escrow, rate-limiting, and Trampoline CREATE2. It cannot be inferred from an EIP-1271 signature.
+- **All sub-solvers must migrate.** EOA clients now declare their address, and EOA/EIP-1271 proposal signers use the instance domain.
+- **All sub-solvers must include `subSolverAddress` in every proposal.** This is the sub-solver's identity for escrow, rate-limiting, and Trampoline CREATE2. It must be known before selecting the proposal domain.
 - **`verifyEip1271` must be wired in production.** A deployment that omits it cannot serve contract sub-solvers and returns 503 on every such proposal. This is intentional: it forces an explicit deployment decision rather than silently accepting and immediately rejecting proposals.
-- **Signature length check is relaxed for `subSolverAddress` proposals.** Anything from 1 to 4096 bytes is accepted; the content is validated by the EIP-1271 contract, not the service.
+- **Proposal signature bytes may be variable length.** Anything from 1 to 4096 bytes is accepted; the content is validated by the EIP-1271 contract, not the service.

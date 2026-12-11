@@ -11,6 +11,7 @@ export * from "./error.js";
 export * from "./flash-loan.js";
 export * from "./hooks.js";
 export * from "./settlement.js";
+export * from "./signing-domain.js";
 export * from "./simulation.js";
 export * from "./trampoline.js";
 export * from "./types.js";
