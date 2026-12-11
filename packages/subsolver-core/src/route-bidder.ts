@@ -175,6 +175,7 @@ export async function createRouteBidder(config: BidderConfig): Promise<RouteBidd
 			const block = isBnb ? await client.getBlock({ blockTag: "latest" }) : undefined;
 			let call: {
 				status: Hex;
+				gasUsed?: Hex;
 				logs: { address: Hex; topics: [Hex, ...Hex[]]; data: Hex }[];
 				returnData?: Hex;
 				error?: { message?: string; data?: Hex };
@@ -251,7 +252,6 @@ export async function createRouteBidder(config: BidderConfig): Promise<RouteBidd
 				throw new Error(reason);
 			}
 			let delivered: bigint | undefined;
-			let executeGasUsed: bigint | undefined;
 			for (const log of call.logs) {
 				if (log.address.toLowerCase() !== trampoline.toLowerCase()) continue;
 				try {
@@ -264,19 +264,20 @@ export async function createRouteBidder(config: BidderConfig): Promise<RouteBidd
 					if (
 						event.args._orderUidHash !== keccak256(order.uid) ||
 						event.args._floor !== proposal.minBuyAmount ||
-						event.args._ceiling !== proposal.quoteBuyAmount ||
-						event.args._gasLimit !== proposal.gasLimit ||
-						event.args._gasUsed > proposal.gasLimit
+						event.args._ceiling !== proposal.quoteBuyAmount
 					)
 						continue;
 					delivered = event.args._delta;
-					executeGasUsed = event.args._gasUsed;
 				} catch {
 					/* Other events cannot supply delivery. */
 				}
 			}
-			if (delivered === undefined || executeGasUsed === undefined || delivered < route.minBuyAmount)
+			if (delivered === undefined || delivered < route.minBuyAmount)
 				throw new Error("Missing valid Executed delivery");
+			// The contract enforces the execute-body budget; Executed carries only delivery.
+			// Whole-settlement gas is a conservative basis. Allow 25% to undo the maximum
+			// 20% refund, then 20% execution headroom, plus 30,000 gas (1.25 * 1.2 = 1.5).
+			const settlementGasUsed = BigInt(parseEstimatedGas(call.gasUsed));
 			const quote =
 				delivered > route.quoteBuyAmount
 					? route.quoteBuyAmount + (delivered - route.quoteBuyAmount) / 2n
@@ -295,7 +296,7 @@ export async function createRouteBidder(config: BidderConfig): Promise<RouteBidd
 				...route,
 				minBuyAmount: quote,
 				quoteBuyAmount: quote,
-				gasLimit: executeGasUsed + (executeGasUsed + 4n) / 5n + 30_000n,
+				gasLimit: (settlementGasUsed * 3n + 1n) / 2n + 30_000n,
 			};
 		} catch (error) {
 			config.logger.warn({ orderUid: order.uid, err: error }, "route simulation failed");

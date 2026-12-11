@@ -361,18 +361,6 @@ export const TrampolineAbi = [
 				indexed: false,
 				internalType: "uint256",
 			},
-			{
-				name: "_gasLimit",
-				type: "uint256",
-				indexed: false,
-				internalType: "uint256",
-			},
-			{
-				name: "_gasUsed",
-				type: "uint256",
-				indexed: false,
-				internalType: "uint256",
-			},
 		],
 		anonymous: false,
 	},

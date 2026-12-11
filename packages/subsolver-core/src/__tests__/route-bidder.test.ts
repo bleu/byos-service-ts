@@ -44,14 +44,8 @@ function event(delta = 1020n, emitter = trampoline, hash = keccak256(order.uid))
 			args: { _orderUidHash: hash },
 		}),
 		data: encodeAbiParameters(
-			[
-				{ type: "uint256" },
-				{ type: "uint256" },
-				{ type: "uint256" },
-				{ type: "uint256" },
-				{ type: "uint256" },
-			],
-			[delta, 1010n, 1010n, 5_000_000n, 100_000n],
+			[{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }],
+			[delta, 1010n, 1010n],
 		),
 	};
 }
@@ -61,6 +55,7 @@ function setup(
 		status?: Hex;
 		fail?: boolean;
 		trace?: boolean;
+		gasUsed?: Hex | null;
 		concurrency?: number;
 	} = {},
 ) {
@@ -70,7 +65,17 @@ function setup(
 		if (method === "eth_estimateGas") return "0x10000";
 		if (method === "debug_traceCall")
 			return { type: "CALL", gasUsed: "0xffff", logs: options.logs ?? [event()] };
-		return [{ calls: [{ status: options.status ?? "0x1", logs: options.logs ?? [event()] }] }];
+		return [
+			{
+				calls: [
+					{
+						status: options.status ?? "0x1",
+						gasUsed: options.gasUsed === null ? undefined : (options.gasUsed ?? "0x186a0"),
+						logs: options.logs ?? [event()],
+					},
+				],
+			},
+		];
 	});
 	const client = {
 		readContract: vi.fn(async ({ functionName }: { functionName: string }) =>
@@ -111,7 +116,7 @@ describe("simulation-priced sub-solver routes", () => {
 		expect(await (await create())(order, route, expiry())).toMatchObject({
 			minBuyAmount: quote,
 			quoteBuyAmount: quote,
-			gasLimit: 150_000n,
+			gasLimit: 180_000n,
 		});
 		expect(route.quoteBuyAmount).toBe(1010n);
 	});
@@ -161,6 +166,8 @@ describe("simulation-priced sub-solver routes", () => {
 		{ logs: [event()], status: "0x0" as Hex },
 		{ logs: [event(0n)] },
 		{ fail: true },
+		{ gasUsed: null },
+		{ gasUsed: "0x0" as Hex },
 	])("never submits an unverified delivery: %j", async (options) => {
 		const { create } = setup(options);
 		expect(await (await create())(order, route, expiry())).toBeNull();
