@@ -26,6 +26,7 @@ export interface OverviewStats {
 	penalizedAmountWei: string;
 	nonSettlementDebitedCount: number;
 	bufferDebitedCount: number;
+	debitShortfallWei: string;
 }
 
 export async function getOverviewStats(
@@ -63,6 +64,7 @@ export async function getOverviewStats(
 				penalizedCount: sql<number>`COUNT(*) FILTER (WHERE event_type = 'penalized')`,
 				penalizedAmount: sql<string>`COALESCE(SUM((payload->>'amount')::numeric) FILTER (WHERE event_type = 'penalized'), 0)::text`,
 				nonSettlementDebitedCount: sql<number>`COUNT(*) FILTER (WHERE event_type = 'non_settlement_debited')`,
+				debitShortfall: sql<string>`COALESCE(SUM((payload->>'shortfall')::numeric) FILTER (WHERE event_type IN ('penalized', 'non_settlement_debited', 'buffer_debited')), 0)::text`,
 				bufferDebitedCount: sql<number>`COUNT(*) FILTER (WHERE event_type = 'buffer_debited')`,
 			})
 			.from(auditEvents)
@@ -97,6 +99,7 @@ export async function getOverviewStats(
 		penalizedAmountWei: penaltyStats?.penalizedAmount ?? "0",
 		nonSettlementDebitedCount: Number(penaltyStats?.nonSettlementDebitedCount ?? 0),
 		bufferDebitedCount: Number(penaltyStats?.bufferDebitedCount ?? 0),
+		debitShortfallWei: penaltyStats?.debitShortfall ?? "0",
 	};
 }
 

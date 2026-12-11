@@ -4,7 +4,12 @@ import type { Address, Hex } from "viem";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { TestContext } from "../../../../test/setup.js";
 import { createTestDb } from "../../../../test/setup.js";
-import { bufferEntries, proposalsLog, settlementAttempts } from "../../../db/schema.js";
+import {
+	bufferEntries,
+	debitOperations,
+	proposalsLog,
+	settlementAttempts,
+} from "../../../db/schema.js";
 import type { AuditEvent } from "../../../domain/audit.js";
 import type { DebitEscrow } from "../../../domain/penalty.js";
 import type { Candidate } from "../../candidate-store.js";
@@ -109,12 +114,14 @@ function durableTestOperator(operator: LegacyDebitEscrow): DebitEscrow {
 	const hash = operator.testDebitHash ?? PENALTY_TX;
 	const rawTransaction = `0x${"ab".repeat(96)}` as Hex;
 	let landed = false;
+	let collectedAmount = 0n;
 
 	return {
 		settlementCost: operator.settlementCost,
 		readExecutedDelta: operator.readExecutedDelta,
 		async signDebit(subSolver, amount, reason) {
 			await operator.debit(subSolver, amount, reason);
+			collectedAmount = amount;
 			landed = true;
 			return { rawTransaction, hash };
 		},
@@ -122,12 +129,50 @@ function durableTestOperator(operator: LegacyDebitEscrow): DebitEscrow {
 			return hash;
 		},
 		async debitOutcome() {
-			return landed ? "succeeded" : null;
+			return landed ? { status: "succeeded", collectedAmount, shortfall: 0n } : null;
 		},
 	};
 }
 
 describe("revert debits", () => {
+	it("records a partially collected revert debit once without carrying debt", async () => {
+		const { id } = await settleFailedProposal();
+		const requested = C_L + 500n;
+		const events: AuditEvent[] = [];
+		const worker = config(
+			{
+				settlementCost: async () => 500n,
+				debit: async () => PENALTY_TX,
+				readExecutedDelta: async () => 0n,
+			},
+			events,
+		);
+		worker.operator.debitOutcome = async () => ({
+			status: "succeeded",
+			collectedAmount: 100n,
+			shortfall: requested - 100n,
+		});
+		await runRevertDebits(worker, new Map());
+		await runRevertDebits(worker, new Map());
+		const relevant = events.filter((e) => e.kind.type === "penalized" && e.kind.proposalId === id);
+		expect(relevant).toHaveLength(1);
+		expect(relevant[0]?.kind).toMatchObject({
+			amount: 100n,
+			requestedAmount: requested,
+			shortfall: requested - 100n,
+		});
+		const [operation] = await ctx.db
+			.select()
+			.from(debitOperations)
+			.where(eq(debitOperations.sourceId, `proposal:${id}`));
+		expect(operation).toMatchObject({
+			status: "completed",
+			amount: requested.toString(),
+			collectedAmount: "100",
+			shortfall: (requested - 100n).toString(),
+		});
+	});
+
 	it("a successor claims an expired lease and broadcasts persisted debit bytes without signing", async () => {
 		const { id, tx } = await settleFailedProposal();
 		const raw = `0x${"12".repeat(96)}` as Hex;
@@ -159,7 +204,7 @@ describe("revert debits", () => {
 				return debitHash;
 			},
 			async debitOutcome() {
-				return landed ? "succeeded" : null;
+				return landed ? { status: "succeeded", collectedAmount: 500n + C_L, shortfall: 0n } : null;
 			},
 			async readExecutedDelta() {
 				throw new Error("not used");
@@ -422,6 +467,41 @@ describe("non-settlement debits", () => {
 		return candidate.id;
 	}
 
+	it("records partial non-settlement collection without reducing the frozen liability", async () => {
+		const id = await queuedPenalty();
+		const requested = C_L + 25_000n * BigInt(BASE_SOLUTION_PRICES.auctionGasPrice);
+		const events: AuditEvent[] = [];
+		const worker = config(
+			{
+				settlementCost: async () => 0n,
+				debit: async () => PENALTY_TX,
+				readExecutedDelta: async () => 0n,
+			},
+			events,
+		);
+		worker.operator.debitOutcome = async () => ({
+			status: "succeeded",
+			collectedAmount: 1n,
+			shortfall: requested - 1n,
+		});
+		await runNonSettlementDebits(worker, new Map());
+		await runNonSettlementDebits(worker, new Map());
+		const relevant = events.filter(
+			(e) => e.kind.type === "nonSettlementDebited" && e.kind.proposalId === id,
+		);
+		expect(relevant).toHaveLength(1);
+		expect(relevant[0]?.kind).toMatchObject({
+			amount: 1n,
+			requestedAmount: requested,
+			shortfall: requested - 1n,
+		});
+		const [attempt] = await ctx.db
+			.select()
+			.from(settlementAttempts)
+			.where(eq(settlementAttempts.proposalId, id));
+		expect(attempt).toMatchObject({ status: "debited", amount: requested.toString() });
+	});
+
 	it("debits a queued penalty at c_l plus the cancellation gas allowance exactly once", async () => {
 		const proposalId = await queuedPenalty();
 		const calls: bigint[] = [];
@@ -526,6 +606,62 @@ describe("buffer debits", () => {
 			},
 		};
 	}
+
+	it("writes off a buffer shortfall and recovers its collection after finalization fails", async () => {
+		const subSolver = "0xdead000000000000000000000000000000000099" as Address;
+		const requested = ETHER / 10n;
+		const { tx } = await settledBufferProposal(ETHER, ETHER / 2n, ETHER.toString(), subSolver);
+		const calls: Array<{ subSolver: Address; amount: bigint }> = [];
+		const events: AuditEvent[] = [];
+		const worker = config(
+			bufferOperator(new Map([[tx.toLowerCase(), ETHER - requested]]), calls),
+			events,
+		);
+		worker.operator.debitOutcome = async () => ({
+			status: "succeeded",
+			collectedAmount: 100n,
+			shortfall: requested - 100n,
+		});
+		const finalize = vi
+			.spyOn(store, "finalizeBufferEntries")
+			.mockRejectedValueOnce(new Error("DB unavailable"));
+		try {
+			await runBufferDebits(worker, new Map());
+		} finally {
+			finalize.mockRestore();
+		}
+		expect(await store.outstandingBufferBalance(ctx.db, subSolver)).toBe(0n);
+		const successor = { ...worker, workerId: "successor" };
+		// Simulate the first worker dying after its confirmed receipt was persisted.
+		await ctx.db
+			.update(debitOperations)
+			.set({ leaseExpiresAt: new Date(0) })
+			.where(eq(debitOperations.subSolver, subSolver));
+		await runBufferDebits(successor, new Map());
+		await runBufferDebits(successor, new Map());
+		const relevant = events.filter(
+			(e) => e.kind.type === "bufferDebited" && e.kind.subSolver === subSolver,
+		);
+		expect(relevant).toHaveLength(1);
+		expect(relevant[0]?.kind).toMatchObject({
+			amount: 100n,
+			requestedAmount: requested,
+			shortfall: requested - 100n,
+			entryCount: 1,
+		});
+		expect(calls.filter((call) => call.subSolver === subSolver)).toHaveLength(1);
+		const [operation] = await ctx.db
+			.select()
+			.from(debitOperations)
+			.where(eq(debitOperations.subSolver, subSolver));
+		expect(operation).toMatchObject({
+			status: "completed",
+			amount: requested.toString(),
+			collectedAmount: "100",
+			shortfall: (requested - 100n).toString(),
+		});
+		expect(await store.outstandingBufferBalance(ctx.db, subSolver)).toBe(0n);
+	});
 
 	it("records a buffer entry for a settled proposal with under-delivery", async () => {
 		const maxBuy = 1000n;
@@ -710,7 +846,9 @@ describe("buffer debits", () => {
 				return CLEAR_TX;
 			},
 			async debitOutcome() {
-				return landed ? "succeeded" : null;
+				return landed
+					? { status: "succeeded", collectedAmount: maxBuy - delivered, shortfall: 0n }
+					: null;
 			},
 			async readExecutedDelta(txHash) {
 				if (txHash.toLowerCase() === tx.toLowerCase()) return delivered;
@@ -866,7 +1004,8 @@ describe("pending penalty debit after loss", () => {
 				broadcastSignedDebit: async () => {
 					return PENALTY_TX;
 				},
-				debitOutcome: async () => (landed ? "succeeded" : null),
+				debitOutcome: async () =>
+					landed ? { status: "succeeded", collectedAmount: 0n, shortfall: 0n } : null,
 			};
 			const worker = { ...config(operator), db: isolated.db };
 			await runNonSettlementDebits(worker, new Map());
