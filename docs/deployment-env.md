@@ -15,6 +15,8 @@ pnpm arguments and saved-state keys keep the logical name:
 | `bnb-staging` | `env/bnb-staging/` | `byos-bnb-staging` |
 | `avax-staging` | `env/avax-staging/` | `byos-avax-staging` |
 | `avax-prod` | `env/avax-prod/` | `byos-avax-prod` |
+| `base-staging` | `env/base-staging/` | `byos-base-staging` |
+| `base-prod` | `env/base-prod/` | `byos-base-prod` |
 
 Do not add the prefix to manifest keys or rename the env directories. This mapping
 is used for configuration, container ownership, logs and deployment. Removal uses
@@ -32,7 +34,18 @@ env/bnb-prod/
   .env.binance-subsolver
 ```
 
-Only files for active services are required. Shared `.env` values:
+Only files for active services are required. Every project that runs Fynd must
+explicitly set `FYND_CHAIN` and `FYND_TYCHO_URL` in its `.env.fynd`; neither has
+a default. For BNB, set `FYND_CHAIN=bsc` and
+`FYND_TYCHO_URL=tycho-fynd-bsc.propellerheads.xyz`. For Base, use `base` and
+`tycho-fynd-base.propellerheads.xyz`, or a dedicated endpoint. Projects without
+Fynd do not need these settings.
+
+BYOS deployments must also set `SETTLEMENT_ADDRESS` explicitly. Deployment
+preflight checks that admin and sub-solvers match BYOS chain and contract
+configuration for every project, regardless of its name or network.
+
+Shared `.env` values:
 
 ```dotenv
 POSTGRES_PASSWORD=replace-me
@@ -54,8 +67,10 @@ from them. Container listener ports must match the Compose targets.
 
 Service configuration is described in [the deployment guide](deploy.md),
 `.env.example`, `.env.fynd-subsolver.example`, and
-`.env.binance-subsolver.example`. Fynd's file may be empty if no custom options
-are needed. Do not copy secrets into documentation or commit them.
+`.env.binance-subsolver.example`. Fynd’s file must include `FYND_CHAIN` and
+`FYND_TYCHO_URL`. The startup shell expands them inside the container; they are
+not Compose interpolation inputs. Do not copy secrets into documentation or
+commit them.
 
 Compose interpolation and container env files are resolved per project in a clean
 environment. Env files use Compose dotenv syntax, never executable shell code.
@@ -204,14 +219,47 @@ needed for this change.
 `.github/workflows/deploy.yml` calls the existing lint/test workflows after a push
 to `main`. Only after both succeed does the deployment job read environment
 secrets from `byos-deploy` and invoke the shared release command with `github.sha`.
-Configure `HETZNER_SSH_PRIVATE_KEY`, `DEPLOY_HOST`, and `DEPLOY_USER` there. The
+Configure `HETZNER_SSH_PRIVATE_KEY`, `DEPLOY_HOST`, and `DEPLOY_USER` there.
+`DEPLOY_HOST` must contain the Generic's Tailscale address, not its public address. The
 SSH key must authorize the `bleu` account on Hetzner; the machine separately needs
 a read-only GitHub deploy key to fetch repository commits. Keep required reviewers
 and wait timers disabled, and allow `main` if branch restrictions are enabled.
 
-Both production and staging deploy automatically. The workflow performs SSH host
-key discovery with `ssh-keyscan`, as specified in the plan; a pre-pinned host key
-would require an additional trusted configuration value. Builds remain on Hetzner.
+Before merging this workflow change, create a dedicated federated identity in the
+[Tailscale trust credentials settings](https://login.tailscale.com/admin/settings/trust-credentials)
+for this deployment:
+
+- Issuer: `https://token.actions.githubusercontent.com`.
+- Subject: the exact value returned by the command below. The repository uses
+  GitHub's immutable subject prefix; a name-only subject will not match its tokens.
+- Scope: `auth_keys`, restricted to `tag:ci-bleu`.
+- Custom claim rule: `ref` equals `refs/heads/main`.
+- Copy the generated Client ID and audience into the GitHub environment
+  `byos-deploy` **variables** `TAILSCALE_CLIENT_ID` and `TAILSCALE_AUDIENCE`.
+  These identifiers are not secrets. No OAuth secret or reusable auth key is needed.
+
+Retrieve the subject from GitHub instead of constructing it from repository names:
+
+```bash
+gh api repos/bleu/byos-service-ts/actions/oidc/customization/sub \
+  --jq '.sub_claim_prefix + ":environment:byos-deploy"'
+```
+
+The deploy job alone gets `id-token: write`. The pinned Tailscale action joins the
+runner as an ephemeral device and removes it during cleanup. Existing tailnet policy
+allows `tag:ci-bleu` to reach SSH on `tag:bleu-shared`; do not assign the broader
+`tag:bleu-shared` identity to the runner. See the
+[official federation guide](https://tailscale.com/docs/features/workload-identity-federation).
+Missing identity variables fail before SSH with a configuration error.
+
+Both production and staging deploy automatically. `.github/ssh_known_hosts` pins the
+Generic's ED25519 host key under the `bleu-generic-deploy` alias, verified through
+the existing trusted SSH connection. The runner maps the secret deployment host to
+this alias in its private SSH configuration; no host address is committed.
+When replacing the server, verify its new host key through a trusted channel before
+updating this file; do not disable host key checks or discover the key at deploy time.
+The workflow checks a fresh private SSH session before invoking the release command.
+Builds remain on Hetzner.
 Lint/test concurrency groups use distinct prefixes and cancel only PR checks,
 so called deployment gates cannot cancel each other. GitHub serializes deployment
 workflow runs and the server lock also coordinates manual callers. GitHub may
@@ -285,3 +333,67 @@ still checks inactive env-file paths. Missing files for declared services contin
 to fail preflight. Both the initial resolution and shared-variable inspection use
 the filtered model, so AVAX never needs dummy Fynd files. CI runs deployment
 regressions against both v2.39.1 and v5.7.1.
+
+## Base deployments
+
+Both Base projects run BYOS, admin, Fynd, Fynd sub-solver, Binance sub-solver,
+Postgres and Redis. Prepare **both** env directories before merging a manifest
+change: CI deploys every declared project on main. Do not commit their secrets.
+Each directory needs `.env`, `.env.byos`, `.env.admin`, `.env.fynd`,
+`.env.fynd-subsolver` and `.env.binance-subsolver`.
+
+Set `FYND_CHAIN=base` and `FYND_TYCHO_URL=tycho-fynd-base.propellerheads.xyz`
+in each project’s `.env.fynd` (or your dedicated Base Tycho endpoint). Use distinct
+host ports in 1–65535, and retain separate default project volumes. Supply `TYCHO_API_KEY`
+and a dedicated Base `RPC_URL` in `.env.fynd` when needed. Set `CHAIN_ID=8453`
+in BYOS, admin and both sub-solvers. Base staging uses Base mainnet ETH too.
+
+### Contract bindings
+
+| Setting | Base staging | Base production |
+|---|---|---|
+| Escrow | `0x37e40b75405D5A21aa0133FB16e57c66aBb89D05` | `0x30729320BD36E6F0FD117A956921f6Fc3F34333A` |
+| TrampolineFactory | `0xca4626FbdA6236F670d3167b98eeFa5C4e7fb1b6` | `0x934b5d82f45F154936E3f9e0aBc803d2fa4ad49c` |
+| Settlement | `0xf553d092b50bdcbdded1a99af2ca29fbe5e2cb13` | `0x9008D19f58AAbD9eD0D60971565AA8510560ab41` |
+| Submitter | `0xD8280CcfAEEA81b389fE4D3A05D1B2B30072e060` | `0x5C8aC8042A2dEd7AD192f0147C73ef1C00677E55` |
+
+These are deployment references, not addresses enforced by the code: a later
+contract generation must update the environment and this table together.
+
+Set BYOS/admin `ESCROW_ADDRESS` to the same environment's Escrow, and set
+BYOS/both sub-solvers `TRAMPOLINE_FACTORY` to its factory. Set BYOS
+`SETTLEMENT_ADDRESS` explicitly, matching both sub-solvers' `GPV2_SETTLEMENT`.
+The generic deployment preflight rejects mismatched chain IDs and contract
+bindings across services. Fynd requires explicit chain and endpoint settings;
+the sub-solver checks its sidecar chain at startup. Preflight does not check live roles.
+
+Before release, use the Base RPC to read Escrow `TRAMPOLINE_FACTORY()` and factory
+`ESCROW()` / `SETTLEMENT()` and confirm these bindings. Check `hasRole` on the
+Escrow for the operator derived from `OPERATOR_PRIVATE_KEY` and every driver
+submitter (including auxiliary EOAs). Configure `SUBMITTER_ADDRESS` if simulations
+should use a real granted submitter. Fund the operator and deposit collateral for
+each sub-solver on the corresponding Escrow.
+
+For Binance sweeping, `WEIROLL_CONTRACT=0xf75584ef6673ad213a685a1b58cc0330b8ea22cf`
+is the Base Enso router. Its executor is resolved and validated at startup.
+
+### Auction and operational settings
+
+BYOS defaults to the production orderbook `https://api.cow.fi/base`; staging must
+set its intended `ORDERBOOK_URL` explicitly. Match each polling sub-solver's
+`DISCOVERY_URL` to that environment. In solve mode, forward to both listeners:
+`http://fynd-subsolver:3001/solve,http://binance-subsolver:3002/solve`, with a shared
+`SUBSOLVER_BEARER`. Configure the matching driver `/solve` and `/notify` endpoints
+and `SOLVE_BEARER_TOKEN`. Restrict internal/admin/database/Redis listeners to the
+existing trusted network; configure the public ingress and dashboard URLs.
+
+Use ETH-denominated collateral, rate-unit and slippage amounts. Set a Base gas
+fallback in wei per gas (for example `DEFAULT_GAS_PRICE=10000000`, reviewed against
+live RPC prices before release) and Base block duration in `BLOCK_DURATION_MS`.
+Check `COW_EXPLORER_URL` for each environment. Slack headers identify chain 8453;
+use separate channels if operators need to distinguish staging and production.
+Base L1 data-fee accounting remains deferred; the gas fallback is L2-only.
+
+After syncing envs and building the intended revision, run `pnpm check-ports`,
+then `pnpm deploy base-staging`. Verify health, sidecar chain/router metadata,
+proposal acceptance and driver notifications before promoting Base production.

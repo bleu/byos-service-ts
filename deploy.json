@@ -11,6 +11,12 @@
 		},
 		"avax-prod": {
 			"services": ["byos", "admin", "binance-subsolver"]
+		},
+		"base-staging": {
+			"services": ["byos", "admin", "fynd", "fynd-subsolver", "binance-subsolver"]
+		},
+		"base-prod": {
+			"services": ["byos", "admin", "fynd", "fynd-subsolver", "binance-subsolver"]
 		}
 	}
 }

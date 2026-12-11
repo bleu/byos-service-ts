@@ -41,3 +41,25 @@ describe("Binance Avalanche requests", () => {
 		}
 	});
 });
+
+describe("Binance API errors", () => {
+	it.each(["quote", "swap"] as const)(
+		"includes msg and code from a failed %s response",
+		async (request) => {
+			vi.stubGlobal(
+				"fetch",
+				vi
+					.fn<typeof fetch>()
+					.mockResolvedValue(
+						new Response(JSON.stringify({ success: false, code: 40103, msg: "Timestamp expired" })),
+					),
+			);
+			const client = new BinanceClient("test-key", "test-secret", 43114);
+			const result =
+				request === "quote"
+					? client.getQuotes(token, token, 100n, token, 50)
+					: client.buildSwap("quote-1", token, token, 100n, token, 50);
+			await expect(result).rejects.toThrow("Binance API error [40103]: Timestamp expired");
+		},
+	);
+});

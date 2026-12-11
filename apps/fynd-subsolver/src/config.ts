@@ -86,7 +86,6 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
 			.join("\n");
 		throw new Error(`Invalid configuration:\n${errors}`);
 	}
-	if (result.data.CHAIN_ID !== 56) throw new Error("Fynd subsolver requires BSC (CHAIN_ID = 56)");
 	if (result.data.BYOS_READ_RESERVE >= result.data.BYOS_REQUESTS_PER_MINUTE) {
 		throw new Error("BYOS_READ_RESERVE must be lower than BYOS_REQUESTS_PER_MINUTE");
 	}

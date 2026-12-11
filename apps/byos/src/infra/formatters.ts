@@ -25,6 +25,11 @@ export interface SlackFormatterContext {
 	cowExplorerUrl: string;
 }
 
+/** Shared first-line context for every Slack notification, including startup. */
+export function slackMessage(chainId: number, title: string, body?: string): string {
+	return `${title} (chainId: ${chainId})${body ? `\n${body}` : ""}`;
+}
+
 /** Full order UID with CoW Explorer link. */
 export function slackOrderUid(orderUid: string, ctx: SlackFormatterContext): string {
 	const url = cowExplorerOrderUrl(orderUid, ctx.cowExplorerUrl);

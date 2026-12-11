@@ -386,3 +386,103 @@ describe("Fynd alternatives", () => {
 		).toEqual(["0x01", "0x03"]);
 	});
 });
+
+describe("Fynd on Base", () => {
+	const weth = "0x4200000000000000000000000000000000000006" as const;
+	const order: CandidateOrder = {
+		uid: "0x01",
+		chainId: 8453,
+		sellToken: "0x0000000000000000000000000000000000000001",
+		buyToken: BUY_ETH_ADDRESS,
+		remainingSell: 100n,
+		scaledLimitBuy: 100n,
+	};
+	function setup(sidecarChain = 8453) {
+		const quote = vi.fn(async () => ({ ...(await client.quote()), tokenOut: weth }));
+		const provider = new FyndProvider({
+			client: {
+				...client,
+				quote,
+				info: async () => ({ ...(await client.info()), chainId: sidecarChain }),
+			},
+			chainId: 8453,
+			trampoline: "0x0000000000000000000000000000000000000005",
+			settlement: "0x0000000000000000000000000000000000000004",
+			wrappedNative: weth,
+			now: () => 105,
+		});
+		return { provider, quote };
+	}
+	it("quotes native ETH buys using Base WETH and the configured settlement", async () => {
+		const { provider, quote } = setup();
+		await expect(provider.ready()).resolves.toBe(true);
+		await expect(provider.quote(order)).resolves.toMatchObject({ minBuyAmount: 110n });
+		expect(quote).toHaveBeenCalledWith(
+			expect.objectContaining({
+				order: expect.objectContaining({
+					tokenOut: weth,
+					receiver: "0x0000000000000000000000000000000000000004",
+				}),
+			}),
+		);
+	});
+	it("does not quote orders from another chain", async () => {
+		const { provider, quote } = setup();
+		await expect(provider.quote({ ...order, chainId: 56 })).resolves.toBeNull();
+		expect(quote).not.toHaveBeenCalled();
+	});
+	it("rejects a BNB sidecar configured for Base", async () => {
+		const { provider } = setup(56);
+		await expect(provider.initialize()).rejects.toThrow(/does not match configured chain/);
+	});
+});
+
+describe("Fynd sidecar compatibility", () => {
+	function provider(
+		chainId: number,
+		sidecarChainId = chainId,
+		routerAddress: typeof router | null = router,
+	) {
+		return new FyndProvider({
+			client: {
+				...client,
+				info: async () => ({ ...(await client.info()), chainId: sidecarChainId, routerAddress }),
+			},
+			chainId,
+			trampoline: "0x0000000000000000000000000000000000000005",
+			settlement: "0x0000000000000000000000000000000000000004",
+			wrappedNative,
+			now: () => 105,
+		});
+	}
+	it.each([1, 43114, 42161, 999999])(
+		"initializes and quotes on matching chain %i without an allowlist",
+		async (chainId) => {
+			const fynd = provider(chainId);
+			await expect(fynd.ready()).resolves.toBe(true);
+			await expect(
+				fynd.quote({
+					uid: "0x01",
+					chainId,
+					sellToken: "0x0000000000000000000000000000000000000001",
+					buyToken: "0x0000000000000000000000000000000000000002",
+					remainingSell: 100n,
+					scaledLimitBuy: 100n,
+				}),
+			).resolves.toMatchObject({ minBuyAmount: 110n });
+		},
+	);
+	it.each([1, 43114, 42161, 999999])(
+		"rejects a mismatched sidecar on chain %i",
+		async (chainId) => {
+			await expect(provider(chainId, 56).initialize()).rejects.toThrow(
+				/does not match configured chain/,
+			);
+		},
+	);
+	it("rejects a matching sidecar that does not report a router", async () => {
+		await expect(provider(43114, 43114, null).initialize()).rejects.toThrow(
+			/did not report a router/,
+		);
+	});
+});
