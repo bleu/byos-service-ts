@@ -319,6 +319,7 @@ describe("EscrowOperator.debitOutcome", () => {
 	it.each([
 		[DEBIT_AMOUNT, 0n],
 		[1n, DEBIT_AMOUNT - 1n],
+		[0n, DEBIT_AMOUNT],
 	])("reads collected %s and shortfall %s from Escrow", async (amount, shortfall) => {
 		await expect(read({ debitLogs: [debitedLog(ESCROW, amount, shortfall)] })).resolves.toEqual({
 			status: "succeeded",

@@ -14,7 +14,9 @@ A confirmed partial debit completes the chargeable event. Buffer clearing closes
 the exact entry batch and records the unrecovered portion as a BYOS loss; no debt
 is retained for later deposits. Worker recovery inspects the same persisted
 transaction and records its receipt result without signing another debit.
-Zero-balance failures keep their existing retry/reconciliation behavior.
+An empty balance does not revert: the Escrow emits `Debited` with a zero
+collection and the full shortfall, and the operation completes like any other
+partial collection.
 
 Financial audit payloads retain `amount` for actual collection and add
 `requestedAmount` and `shortfall`. Older queued audit jobs may omit the new fields
