@@ -89,7 +89,7 @@ The helper does not sweep native currency or other tokens.
 
 This requires the new immutable contract generation from
 [contracts PR #50](https://github.com/bleu/byos-contracts/pull/50), specified in
-[docs PR #39](https://github.com/bleu/byos-docs/pull/39). Configure its
+the [shared spec](https://bleu.github.io/byos-docs/design-document#residue). Configure its
 matching factory/address/domain before enabling sweeping. Set
 `SHOULD_SWEEP_BUY_TOKENS=false` on older instances or to transfer only
 `minReceiveAmount` and retain surplus. No proposal schema change is needed.
