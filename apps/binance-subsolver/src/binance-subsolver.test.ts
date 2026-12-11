@@ -1,14 +1,11 @@
-import { byosDomain } from "@byos/common";
+import { byosDomain, TrampolineAbi } from "@byos/common";
 import type { ByosClient, OrderbookOrder, RouteBidder } from "@byos/subsolver-core";
 import { ByosRateLimitError, OrderFilter, RequestBudget } from "@byos/subsolver-core";
 import pino from "pino";
-import { decodeFunctionData, erc20Abi, maxUint256 } from "viem";
+import { decodeFunctionData, erc20Abi } from "viem";
 import { describe, expect, it, vi } from "vitest";
-import { ensoRouterAbi } from "./abis/enso-router.js";
-import { ensoShortcutsAbi } from "./abis/enso-shortcuts.js";
 import type { BinanceClient } from "./binance-client.js";
 import { BinanceSubsolver } from "./binance-subsolver.js";
-import type { BuyTokenSweep } from "./buy-token-sweep.js";
 import type { Config } from "./config.js";
 
 const factory = "0x0000000000000000000000000000000000000001" as const;
@@ -234,7 +231,7 @@ describe("Binance route alternatives", () => {
 			significantNativeTokenWei?: bigint;
 			bidRoute?: RouteBidder;
 			pipelineConcurrency?: number;
-			sweep?: BuyTokenSweep;
+			sweep?: boolean;
 		} = {},
 	) {
 		const quotes = ["long", "third", "broken", "short", "second", "duplicate", "below-limit"];
@@ -290,7 +287,6 @@ describe("Binance route alternatives", () => {
 				significantNativeTokenWei:
 					options.significantNativeTokenWei ?? config.significantNativeTokenWei,
 				shouldSweepBuyTokens: !!options.sweep,
-				weirollContract: options.sweep?.router,
 			},
 			{ solvableOrders },
 			{ proposals: async () => [], isTerminal: () => false, submit } as unknown as ByosClient,
@@ -302,7 +298,6 @@ describe("Binance route alternatives", () => {
 			options.budget ?? new RequestBudget(),
 			new OrderFilter({ closeToExecutionTopN: 20 }),
 			options.bidRoute ?? (async (_order, route) => route),
-			options.sweep,
 		);
 		return { solver, submit, buildSwap, getQuotes, solvableOrders };
 	}
@@ -345,38 +340,20 @@ describe("Binance route alternatives", () => {
 		}
 	});
 
-	it("sweeps each alternative with a temporary executor approval and preserves the signed quote", async () => {
-		const sweep: BuyTokenSweep = {
-			router: "0xF75584eF6673aD213a685a1B58Cc0330B8eA22Cf",
-			executor: "0x4Fe93ebC4Ce6Ae4f81601cC7Ce7139023919E003",
-		};
-		const { solver, submit } = setup({ sweep });
+	it("sweeps each alternative with a signed self-call and preserves the signed quote", async () => {
+		const { solver, submit } = setup({ sweep: true });
 		await solver.pollOnce(100n);
 		expect(submit).toHaveBeenCalledTimes(4);
 		for (const [proposal] of submit.mock.calls) {
 			expect(proposal).toMatchObject({ minBuyAmount: 110n, quoteBuyAmount: 110n });
-			expect(proposal.interactions).toHaveLength(5);
-			const [approve, execute, revoke] = proposal.interactions.slice(2);
-			if (!approve || !execute || !revoke) throw new Error("Missing sweep interactions");
-			expect(approve.target).toBe(order(1).buyToken);
-			expect(revoke.target).toBe(order(1).buyToken);
-			expect(decodeFunctionData({ abi: erc20Abi, data: approve.callData })).toEqual({
-				functionName: "approve",
-				args: [sweep.executor, maxUint256],
+			expect(proposal.interactions).toHaveLength(3);
+			const sweep = proposal.interactions[2]!;
+			expect(sweep.target).toBe(trampolineAddress);
+			expect(sweep.value).toBe(0n);
+			expect(decodeFunctionData({ abi: TrampolineAbi, data: sweep.callData })).toEqual({
+				functionName: "sweepToken",
+				args: [order(1).buyToken],
 			});
-			expect(decodeFunctionData({ abi: erc20Abi, data: revoke.callData })).toEqual({
-				functionName: "approve",
-				args: [sweep.executor, 0n],
-			});
-			expect(execute.target).toBe(sweep.router);
-			const route = decodeFunctionData({ abi: ensoRouterAbi, data: execute.callData });
-			expect(route.functionName).toBe("routeMulti");
-			if (route.functionName !== "routeMulti") throw new Error("expected routeMulti");
-			expect(route.args[0]).toEqual([]);
-			const program = decodeFunctionData({ abi: ensoShortcutsAbi, data: route.args[1] });
-			expect(program.functionName).toBe("executeShortcut");
-			if (program.functionName !== "executeShortcut") throw new Error("expected executeShortcut");
-			expect(program.args[2]).toHaveLength(2);
 		}
 	});
 

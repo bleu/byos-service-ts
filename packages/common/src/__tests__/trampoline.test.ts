@@ -81,6 +81,7 @@ describe("trampoline encoding", () => {
 		});
 
 		expect(decoded.functionName).toBe("execute");
+		if (decoded.functionName !== "execute") throw new Error("Expected execute");
 		const [decodedProposal, decodedInteractions, decodedSig] = decoded.args;
 
 		expect(decodedProposal.orderUidHash).toBe(proposal.orderUidHash);

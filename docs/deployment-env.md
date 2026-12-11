@@ -374,8 +374,9 @@ submitter (including auxiliary EOAs). Configure `SUBMITTER_ADDRESS` if simulatio
 should use a real granted submitter. Fund the operator and deposit collateral for
 each sub-solver on the corresponding Escrow.
 
-For Binance sweeping, `WEIROLL_CONTRACT=0xf75584ef6673ad213a685a1b58cc0330b8ea22cf`
-is the Base Enso router. Its executor is resolved and validated at startup.
+Binance sweeping requires a Trampoline generation with `sweepToken` (contracts PR #50).
+Configure its matching factory; existing immutable instances do not acquire the helper.
+Set `SHOULD_SWEEP_BUY_TOKENS=false` to keep fixed minimum transfers on older instances.
 
 ### Auction and operational settings
 
