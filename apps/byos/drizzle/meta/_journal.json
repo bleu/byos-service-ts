@@ -129,10 +129,10 @@
 			"breakpoints": true
 		},
 		{
-			"idx": 18,
+			"idx": 19,
 			"version": "7",
-			"when": 1796600000000,
-			"tag": "0018_proposal_gas_limit",
+			"when": 1796700000000,
+			"tag": "0019_proposal_gas_limit",
 			"breakpoints": true
 		}
 	]
