@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { readByosDomain, TrampolineFactoryAbi } from "@byos/common";
+import { readByosDomain, TrampolineFactoryAbi, wrappedNativeTokenFor } from "@byos/common";
 import {
 	AwsOrderbookClient,
 	ByosClient,
@@ -58,12 +58,14 @@ async function main() {
 	const apiDomain = await readByosDomain(publicClient, config.trampolineFactory);
 	const wallet = createWalletClient({ account, transport });
 	const signFn = (params: unknown) => wallet.signTypedData(params as never);
+	const wrappedNative = wrappedNativeTokenFor(config.chainId);
+	if (!wrappedNative) throw new Error(`Missing wrapped native token for chain ${config.chainId}`);
 	const fynd = new FyndProvider({
 		client: new FyndClient({ baseUrl: config.fyndUrl, timeoutMs: 7000, retry: { maxAttempts: 2 } }),
 		chainId: config.chainId,
 		trampoline: trampoline as Address,
 		settlement: config.gpv2Settlement,
-		wrappedNative: "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c",
+		wrappedNative,
 		slippageBps: config.fyndSlippageBps,
 		correlatedSlippageBps: config.correlatedSlippageBps,
 		maxQuoteAgeSeconds: config.fyndMaxQuoteAgeSeconds,

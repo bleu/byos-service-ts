@@ -58,6 +58,6 @@ services:
   fynd:
     image: ghcr.io/propeller-heads/fynd:0.125.2@sha256:9e2e9b62003280326b0a70eed45bf626fb8a97c84633eea7af5418934aa68011
     profiles: ["fynd-subsolver"]
-    command: ["serve", "--chain", "bsc"]
+    command: ["serve", "--chain", "${FYND_CHAIN:?FYND_CHAIN is required}", "--tycho-url", "${FYND_TYCHO_URL:?FYND_TYCHO_URL is required}"]
     environment:
       TYCHO_API_KEY: ${TYCHO_API_KEY:-}

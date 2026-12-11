@@ -5,6 +5,7 @@ import {
 	slackAddress,
 	slackAmount,
 	slackLink,
+	slackMessage,
 	slackOrderUid,
 	slackTx,
 	tenderlyTxUrl,
@@ -25,40 +26,48 @@ export async function buildNotification(
 		case "received": {
 			const isNew = await redis.sadd(KNOWN_SUBSOLVERS_KEY, kind.proposal.subSolver);
 			if (isNew === 0) return null; // already seen this subsolver
-			return `🆕 New subsolver connected: ${slackAddress(kind.proposal.subSolver, ctx)}`;
+			return slackMessage(
+				ctx.chainId,
+				"🆕 New subsolver connected",
+				`Subsolver: ${slackAddress(kind.proposal.subSolver, ctx)}`,
+			);
 		}
 		case "penalized":
-			return (
-				`⚠️ Subsolver penalized\n` +
+			return slackMessage(
+				ctx.chainId,
+				"⚠️ Subsolver penalized",
 				`Subsolver: ${slackAddress(kind.subSolver, ctx)}\n` +
-				`Order: ${slackOrderUid(kind.orderUid, ctx)}\n` +
-				`Amount: ${slackAmount(kind.amount, ctx)}\n` +
-				`Penalty tx: ${slackTx(kind.penaltyTxHash, ctx)}`
+					`Order: ${slackOrderUid(kind.orderUid, ctx)}\n` +
+					`Amount: ${slackAmount(kind.amount, ctx)}\n` +
+					`Penalty tx: ${slackTx(kind.penaltyTxHash, ctx)}`,
 			);
 		case "nonSettlementDebited":
-			return (
-				`⚠️ Subsolver non-settlement debited\n` +
+			return slackMessage(
+				ctx.chainId,
+				"⚠️ Subsolver non-settlement debited",
 				`Subsolver: ${slackAddress(kind.subSolver, ctx)}\n` +
-				`Order: ${slackOrderUid(kind.orderUid, ctx)}\n` +
-				`Amount: ${slackAmount(kind.amount, ctx)}\n` +
-				`Penalty tx: ${slackTx(kind.penaltyTxHash, ctx)}`
+					`Order: ${slackOrderUid(kind.orderUid, ctx)}\n` +
+					`Amount: ${slackAmount(kind.amount, ctx)}\n` +
+					`Penalty tx: ${slackTx(kind.penaltyTxHash, ctx)}`,
 			);
 		case "bufferDebited":
-			return (
-				`💸 BYOS buffer debited\n` +
+			return slackMessage(
+				ctx.chainId,
+				"💸 BYOS buffer debited",
 				`Subsolver: ${slackAddress(kind.subSolver, ctx)}\n` +
-				`Amount: ${slackAmount(kind.amount, ctx)}\n` +
-				`Entries cleared: ${kind.entryCount}\n` +
-				`Tx: ${slackTx(kind.clearTxHash, ctx)}`
+					`Amount: ${slackAmount(kind.amount, ctx)}\n` +
+					`Entries cleared: ${kind.entryCount}\n` +
+					`Tx: ${slackTx(kind.clearTxHash, ctx)}`,
 			);
 		case "statusChanged": {
 			if (kind.to === "settled") {
 				const txHash = kind.settlementTxHash ?? "unknown";
-				return (
-					`✅ Auction won — proposal settled\n` +
+				return slackMessage(
+					ctx.chainId,
+					"✅ Auction won — proposal settled",
 					`Subsolver: ${slackAddress(kind.subSolver, ctx)}\n` +
-					`Order: ${slackOrderUid(kind.orderUid, ctx)}\n` +
-					`Tx: ${kind.settlementTxHash ? slackTx(kind.settlementTxHash, ctx) : txHash}`
+						`Order: ${slackOrderUid(kind.orderUid, ctx)}\n` +
+						`Tx: ${kind.settlementTxHash ? slackTx(kind.settlementTxHash, ctx) : txHash}`,
 				);
 			}
 			if (kind.to === "settleFailed") {
@@ -66,12 +75,13 @@ export async function buildNotification(
 				const tenderly = kind.settlementTxHash
 					? tenderlyTxUrl(kind.settlementTxHash, ctx.chainId)
 					: null;
-				return (
-					`❌ Settlement reverted\n` +
+				return slackMessage(
+					ctx.chainId,
+					"❌ Settlement reverted",
 					`Subsolver: ${slackAddress(kind.subSolver, ctx)}\n` +
-					`Order: ${slackOrderUid(kind.orderUid, ctx)}\n` +
-					`Tx: ${kind.settlementTxHash ? slackTx(kind.settlementTxHash, ctx) : txHash}\n` +
-					`Debug: ${slackLink(tenderly, "Tenderly")}`
+						`Order: ${slackOrderUid(kind.orderUid, ctx)}\n` +
+						`Tx: ${kind.settlementTxHash ? slackTx(kind.settlementTxHash, ctx) : txHash}\n` +
+						`Debug: ${slackLink(tenderly, "Tenderly")}`,
 				);
 			}
 			return null;

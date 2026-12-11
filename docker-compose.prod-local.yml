@@ -93,7 +93,9 @@ services:
     fynd:
       image: ghcr.io/propeller-heads/fynd:0.129.6
       restart: unless-stopped
-      command: ["serve", "--chain", "bsc", "--tycho-url", "tycho-fynd-bsc.propellerheads.xyz"]
+      entrypoint: ["/bin/sh", "-ec"]
+      command:
+        - 'exec /usr/local/bin/fynd serve --chain "$${FYND_CHAIN:?FYND_CHAIN is required}" --tycho-url "$${FYND_TYCHO_URL:?FYND_TYCHO_URL is required}"'
       env_file: env/${PROJECT}/.env.fynd
       ports:
         - "${FYND_HOST_PORT:-53000}:3000"
@@ -122,7 +124,6 @@ services:
       environment:
         FYND_URL: http://fynd:3000
         BYOS_URL: http://byos:9585
-        CONFIG_PATH: config/bsc/subsolver.toml
       ports:
         - "${FYND_SUBSOLVER_HOST_PORT:-53002}:3001"
       deploy:

@@ -3,7 +3,7 @@ import type { Address, Hex } from "viem";
 import { describe, expect, it, vi } from "vitest";
 import type { AuditKind } from "../../../domain/audit.js";
 import type { Proposal } from "../../../domain/proposal.js";
-import type { SlackFormatterContext } from "../../formatters.js";
+import { type SlackFormatterContext, slackMessage } from "../../formatters.js";
 import { buildNotification } from "../../notifications.js";
 import { postToSlack } from "../slack-worker.js";
 
@@ -157,5 +157,56 @@ describe.skipIf(!SLACK_TOKEN || !SLACK_CHANNEL)("Slack notification integration"
 		expect(text).toContain("buffer debited");
 		expect(text).toContain("0.02 ETH");
 		expect(text).toContain("3");
+	});
+});
+
+// Unit coverage never sends Slack messages or needs notification credentials.
+describe("notification chain context", () => {
+	const proposal = sampleProposal();
+	const common = {
+		proposalId: proposal.id,
+		subSolver: proposal.subSolver,
+		orderUid: proposal.orderUid,
+	};
+	const tx = `0x${"aa".repeat(32)}` as Hex;
+	const events: AuditKind[] = [
+		{ type: "received", proposal },
+		{ type: "penalized", ...common, amount: 1n, settlementTxHash: tx, penaltyTxHash: tx },
+		{ type: "nonSettlementDebited", ...common, amount: 1n, penaltyTxHash: tx },
+		{
+			type: "bufferDebited",
+			subSolver: proposal.subSolver,
+			amount: 1n,
+			clearTxHash: tx,
+			entryCount: 1,
+		},
+		...(["settled", "settleFailed"] as const).map(
+			(to): AuditKind => ({
+				type: "statusChanged",
+				...common,
+				from: "submitted",
+				to,
+				rejectionReason: null,
+				settlementTxHash: tx,
+			}),
+		),
+	];
+	it.each([56, 8453])(
+		"includes chain %i on the first line of every notification",
+		async (chainId) => {
+			for (const event of events) {
+				const text = await buildNotification(makeRedis(1), event, { ...testCtx, chainId });
+				expect(text?.split("\n")[0]).toMatch(new RegExp(`\\(chainId: ${chainId}\\)$`));
+				expect(text).toContain(proposal.subSolver);
+			}
+		},
+	);
+	it("uses the same header for startup messages", () => {
+		expect(slackMessage(8453, "🚀 BYOS service started")).toBe(
+			"🚀 BYOS service started (chainId: 8453)",
+		);
+	});
+	it("keeps repeated sub-solvers silent", async () => {
+		expect(await buildNotification(makeRedis(0), events[0]!, testCtx)).toBeNull();
 	});
 });

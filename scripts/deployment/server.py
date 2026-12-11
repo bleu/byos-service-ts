@@ -40,6 +40,7 @@ PORTS = {
 }
 # Infrastructure checks only; each application still validates its full Zod config at startup.
 REQUIRED = {
+    "fynd": ("FYND_CHAIN", "FYND_TYCHO_URL"),
     "byos": (
         "CHAIN_ID",
         "RPC_URL",
@@ -47,6 +48,7 @@ REQUIRED = {
         "TRAMPOLINE_FACTORY",
         "OPERATOR_PRIVATE_KEY",
         "DEFAULT_GAS_PRICE",
+        "SETTLEMENT_ADDRESS",
     ),
     "admin": ("CHAIN_ID", "RPC_URL", "ESCROW_ADDRESS"),
     "fynd-subsolver": (
@@ -243,6 +245,33 @@ def provenance(root, state):
     return record
 
 
+def validate_deployment_wiring(project, services):
+    """Catch cross-environment configuration errors before replacing containers."""
+    byos = services.get("byos", {}).get("environment", {})
+    for service, entry in services.items():
+        env = entry.get("environment", {})
+        if byos and service in ("admin", "fynd-subsolver", "binance-subsolver"):
+            require(
+                str(env.get("CHAIN_ID")) == str(byos.get("CHAIN_ID")),
+                f"{project}/{service}: CHAIN_ID must match BYOS",
+            )
+        if service == "admin" and byos:
+            require(
+                env.get("ESCROW_ADDRESS", "").lower()
+                == byos.get("ESCROW_ADDRESS", "").lower(),
+                f"{project}/admin: ESCROW_ADDRESS must match BYOS",
+            )
+        if service.endswith("-subsolver") and byos:
+            for own, reference in (
+                ("TRAMPOLINE_FACTORY", "TRAMPOLINE_FACTORY"),
+                ("GPV2_SETTLEMENT", "SETTLEMENT_ADDRESS"),
+            ):
+                require(
+                    env.get(own, "").lower() == byos.get(reference, "").lower(),
+                    f"{project}/{service}: {own} must match BYOS {reference}",
+                )
+
+
 def resolve(root, project, selected):
     directory = root / "env" / name(project)
     require(
@@ -349,6 +378,7 @@ def resolve(root, project, selected):
                     str(binding["target"]) == str(listener),
                     f"{project}/{service}: SOLVE_PORT must match Compose target",
                 )
+    validate_deployment_wiring(project, rendered["services"])
     # Validate explicit shared port settings rather than silently accepting defaults.
     values = dict(
         line.split("=", 1) for line in resolved_env.splitlines() if "=" in line

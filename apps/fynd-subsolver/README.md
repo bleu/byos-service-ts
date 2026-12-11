@@ -1,18 +1,19 @@
 # Fynd sub-solver
 
-`apps/fynd-subsolver` is the BSC-only Fynd executable. It is intentionally
+`apps/fynd-subsolver` is the Fynd executable. It is intentionally
 separate from the baseline reference sub-solver so deployment configuration,
 logs, and provider changes do not overlap.
 
 Copy `.env.fynd-subsolver.example` and this app's `config.toml.example` to the
-repository root, set the BSC endpoints, funded key, settlement address, and
+repository root, set the chain endpoints, funded key, settlement address, and
 `TYCHO_API_KEY`, then run:
 
 ```sh
 docker compose --profile fynd-subsolver up --build
 ```
 
-The sidecar runs `serve --chain bsc`. This app retries `/v1/info` during
+Set `FYND_CHAIN` and `FYND_TYCHO_URL` explicitly in the Compose `.env`
+for every deployment, including local development. There are no chain or endpoint defaults. This app retries `/v1/info` during
 warm-up, validates its chain and router once, and checks `/v1/health` before
 requesting quotes.
 
@@ -59,7 +60,7 @@ results. Duplicate calldata is not submitted repeatedly, and quote age is checke
 again after alternative requests finish.
 
 This requires route-filter support: the client and development sidecar use
-Fynd `0.125.2`, matching the production sidecar version. Every route uses the
+Fynd `0.125.2`; production is pinned to `0.129.6`. Every route uses the
 same full sell amount; these are alternatives, not partial routes to combine.
 
 Each alternative has its own signed proposal and nonce and consumes one BYOS
@@ -86,3 +87,18 @@ signed floor. Delivery below the raised floor reverts at settlement time.
 The RPC must support `eth_simulateV1` with state overrides or the existing
 `eth_estimateGas` / `debug_traceCall` fallback. BNB simulations pin the latest
 block and use its timestamp plus one second.
+
+## Base deployment
+
+Set `CHAIN_ID=8453` in the sub-solver env and `FYND_CHAIN=base` in the
+project Compose `.env`, together with
+`FYND_TYCHO_URL=tycho-fynd-base.propellerheads.xyz`. Each Fynd sidecar serves one chain and must report that
+same chain through `/v1/info`; startup fails on a mismatch. There is no
+chain allowlist: the configured sidecar must support the network and report a
+router, and the shared CoW SDK must provide its wrapped native token. The wrapped native
+token comes from the shared CoW SDK registry (WETH on Base, WBNB on BNB).
+The production image remains pinned to `0.129.6`; chain selection uses its
+configured Tycho endpoint. For BNB, explicitly set `FYND_CHAIN=bsc` and
+`FYND_TYCHO_URL=tycho-fynd-bsc.propellerheads.xyz`. Supply the required Tycho
+credentials in `.env.fynd`.
+The executable reads environment variables, not the legacy BSC TOML example.
