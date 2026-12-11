@@ -5,6 +5,7 @@ import io
 import json
 import os
 import shutil
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -384,6 +385,68 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual((self.state / "applied.json").stat().st_mode & 0o777, 0o600)
 
 
+class DeploymentWiringTests(unittest.TestCase):
+    @staticmethod
+    def services(chain_id):
+        escrow = "0x" + "ab" * 20
+        factory = "0x" + "cd" * 20
+        settlement = "0x" + "ef" * 20
+        return {
+            "byos": {
+                "environment": {
+                    "CHAIN_ID": chain_id,
+                    "ESCROW_ADDRESS": escrow,
+                    "TRAMPOLINE_FACTORY": factory,
+                    "SETTLEMENT_ADDRESS": settlement,
+                }
+            },
+            "admin": {"environment": {"CHAIN_ID": chain_id, "ESCROW_ADDRESS": escrow}},
+            **{
+                service: {
+                    "environment": {
+                        "CHAIN_ID": chain_id,
+                        "TRAMPOLINE_FACTORY": factory,
+                        "GPV2_SETTLEMENT": settlement,
+                    }
+                }
+                for service in ("fynd-subsolver", "binance-subsolver")
+            },
+        }
+
+    def test_matching_configuration_is_independent_of_project_name_and_network(self):
+        for project in ("production", "sandbox", "custom-project"):
+            for chain_id in ("1", "56", "8453", "43114"):
+                with self.subTest(project=project, chain_id=chain_id):
+                    server.validate_deployment_wiring(project, self.services(chain_id))
+
+    def test_mismatched_configuration_is_rejected_on_every_network(self):
+        for project in ("production", "sandbox", "custom-project"):
+            for chain_id in ("1", "56", "8453", "43114"):
+                for service, field, message in (
+                    ("admin", "CHAIN_ID", "CHAIN_ID must match BYOS"),
+                    ("admin", "ESCROW_ADDRESS", "ESCROW_ADDRESS must match BYOS"),
+                    (
+                        "fynd-subsolver",
+                        "TRAMPOLINE_FACTORY",
+                        "TRAMPOLINE_FACTORY must match BYOS",
+                    ),
+                    (
+                        "binance-subsolver",
+                        "GPV2_SETTLEMENT",
+                        "GPV2_SETTLEMENT must match BYOS",
+                    ),
+                ):
+                    with self.subTest(
+                        project=project, chain_id=chain_id, service=service, field=field
+                    ):
+                        services = self.services(chain_id)
+                        services[service]["environment"][field] = (
+                            "999" if field == "CHAIN_ID" else "0x" + "11" * 20
+                        )
+                        with self.assertRaisesRegex(server.DeploymentError, message):
+                            server.validate_deployment_wiring(project, services)
+
+
 @unittest.skipUnless(
     shutil.which("docker"), "Docker Compose CLI required; daemon not needed"
 )
@@ -402,7 +465,9 @@ class ComposeResolutionTests(unittest.TestCase):
                 "BYOS_PUBLIC_HOST_PORT",
                 "BYOS_INTERNAL_HOST_PORT",
             ]
-            shared = f"POSTGRES_PASSWORD={project}password\nREDIS_PASSWORD={project}password\n"
+            shared = (
+                f"POSTGRES_PASSWORD={project}password\nREDIS_PASSWORD={project}password\n"
+            )
             shared += "\n".join(
                 f"{key}={30000 + index * 10 + n}" for n, key in enumerate(keys)
             )
@@ -537,7 +602,9 @@ class ComposeResolutionTests(unittest.TestCase):
             stream.write(
                 "FYND_HOST_PORT=30100\nFYND_SUBSOLVER_HOST_PORT=30101\nBINANCE_SUBSOLVER_HOST_PORT=30102\n"
             )
-        (directory / ".env.fynd").write_text("")
+        (directory / ".env.fynd").write_text(
+            "FYND_CHAIN=bsc\nFYND_TYCHO_URL=tycho-fynd-bsc.propellerheads.xyz\n"
+        )
         for service in ("fynd-subsolver", "binance-subsolver"):
             values = {key: "dummy" for key in server.REQUIRED[service]}
             values.update(
@@ -566,6 +633,149 @@ class ComposeResolutionTests(unittest.TestCase):
                 ["CMD", "wget", "-qO-", f"http://127.0.0.1:{port}/healthz"],
             )
             self.assertEqual(entry["ports"][0]["target"], port)
+
+    def test_base_manifest_projects_resolve_with_independent_volumes(self):
+        declared = server.manifest(ROOT)
+        expected = [
+            "byos",
+            "admin",
+            "fynd",
+            "fynd-subsolver",
+            "binance-subsolver",
+            "postgres",
+            "redis",
+        ]
+        rendered_projects = []
+        for index, project in enumerate(("base-staging", "base-prod")):
+            self.assertEqual(declared[project], expected)
+            directory = self.root / "env" / project
+            directory.mkdir(parents=True)
+            port_keys = [
+                "POSTGRES_HOST_PORT",
+                "REDIS_HOST_PORT",
+                "BYOS_PUBLIC_HOST_PORT",
+                "BYOS_INTERNAL_HOST_PORT",
+                "ADMIN_HOST_PORT",
+                "FYND_HOST_PORT",
+                "FYND_SUBSOLVER_HOST_PORT",
+                "BINANCE_SUBSOLVER_HOST_PORT",
+            ]
+            shared = "POSTGRES_PASSWORD=dummy\nREDIS_PASSWORD=dummy\n"
+            shared += "\n".join(
+                f"{key}={42000 + index * 10 + offset}"
+                for offset, key in enumerate(port_keys)
+            )
+            (directory / ".env").write_text(shared + "\n")
+            (directory / ".env.fynd").write_text(
+                "TYCHO_API_KEY=dummy\nFYND_CHAIN=base\n"
+                "FYND_TYCHO_URL=tycho-fynd-base.propellerheads.xyz\n"
+            )
+            for service in ("byos", "admin", "fynd-subsolver", "binance-subsolver"):
+                values = {key: "dummy" for key in server.REQUIRED[service]}
+                values.update(
+                    {
+                        "CHAIN_ID": "8453",
+                        "ESCROW_ADDRESS": f"0x{index + 1:040x}",
+                        "TRAMPOLINE_FACTORY": f"0x{index + 3:040x}",
+                        "SETTLEMENT_ADDRESS": f"0x{index + 5:040x}",
+                        "GPV2_SETTLEMENT": f"0x{index + 5:040x}",
+                        "DISCOVERY_METHOD": "solve",
+                        "SUBSOLVER_BEARER": "dummy",
+                        "SOLVE_PORT": (
+                            "3002" if service == "binance-subsolver" else "3001"
+                        ),
+                    }
+                )
+                (directory / f".env.{service}").write_text(
+                    "\n".join(f"{key}={value}" for key, value in values.items())
+                )
+            rendered = server.resolve(self.root, project, expected)
+            rendered_projects.append(rendered)
+            self.assertEqual(rendered["name"], f"byos-{project}")
+            self.assertEqual(set(rendered["services"]), set(expected))
+            self.assert_fynd_startup(rendered, "base", "tycho-fynd-base.propellerheads.xyz")
+            for volume in ("postgres-data", "redis-data"):
+                self.assertEqual(
+                    rendered["volumes"][volume]["name"], f"byos-{project}_{volume}"
+                )
+        bindings = [r["services"]["byos"]["environment"] for r in rendered_projects]
+        self.assertNotEqual(
+            bindings[0]["ESCROW_ADDRESS"], bindings[1]["ESCROW_ADDRESS"]
+        )
+
+    def assert_fynd_startup(self, rendered, chain, endpoint):
+        # Deployment saves canonical Compose JSON and parses it again on `up`.
+        model = self.root / "fynd-snapshot.json"
+        server.atomic_json(model, rendered)
+        roundtrip = json.loads(server.run([
+            "docker", "compose", "--env-file", "/dev/null", "-f", str(model),
+            "config", "--format", "json",
+        ]))
+        self.assertEqual(roundtrip, rendered)
+        entry = roundtrip["services"]["fynd"]
+        self.assertEqual(entry["entrypoint"], ["/bin/sh", "-ec"])
+        # Substitute only the executable, then execute the real startup shell.
+        # Compose unescapes $$ to $ when creating the container command.
+        binary = self.root / "fake-fynd"
+        binary.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        binary.chmod(0o700)
+        command = entry["command"][0].replace("$$", "$").replace(
+            "/usr/local/bin/fynd", shlex.quote(str(binary))
+        )
+        result = subprocess.run(
+            [*entry["entrypoint"], command],
+            env={k: v.replace("$$", "$") for k, v in entry["environment"].items()},
+            text=True, capture_output=True, check=True,
+        )
+        self.assertEqual(result.stdout.splitlines(), [
+            "serve", "--chain", chain, "--tycho-url", endpoint,
+        ])
+        return entry, command
+
+    def test_fynd_chain_selection_uses_service_env_without_shared_settings(self):
+        directory = self.root / "env/prod"
+        with (directory / ".env").open("a") as stream:
+            stream.write("FYND_HOST_PORT=30100\n")
+        for chain in ("bsc", "base"):
+            # Shell metacharacters remain a single literal argument.
+            endpoint = f"tycho-fynd-{chain}.example/path?x=1&y=$(false)"
+            (directory / ".env.fynd").write_text(
+                f"TYCHO_API_KEY=dummy\nFYND_CHAIN={chain}\nFYND_TYCHO_URL='{endpoint}'\n"
+            )
+            with patch.dict(os.environ, {"FYND_CHAIN": "ambient-value"}):
+                rendered = server.resolve(self.root, "prod", ["postgres", "redis", "fynd"])
+            entry, command = self.assert_fynd_startup(rendered, chain, endpoint)
+            self.assertEqual(entry["environment"]["TYCHO_API_KEY"], "dummy")
+            for key in ("FYND_CHAIN", "FYND_TYCHO_URL"):
+                env = dict(entry["environment"])
+                del env[key]
+                result = subprocess.run(
+                    [*entry["entrypoint"], command], env=env,
+                    text=True, capture_output=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{key} is required", result.stderr)
+
+    def test_fynd_settings_are_required_in_service_env_for_every_project(self):
+        directory = self.root / "env/prod"
+        with (directory / ".env").open("a") as stream:
+            stream.write("FYND_HOST_PORT=30100\n")
+        values = {"FYND_CHAIN": "base", "FYND_TYCHO_URL": "tycho-fynd-base.example"}
+        for key in values:
+            for replacement in (None, ""):
+                with self.subTest(key=key, replacement=replacement):
+                    env = dict(values)
+                    if replacement is None:
+                        del env[key]
+                    else:
+                        env[key] = replacement
+                    (directory / ".env.fynd").write_text(
+                        "\n".join(f"{k}={v}" for k, v in env.items())
+                    )
+                    with patch.dict(os.environ, {key: "ambient-value"}):
+                        with self.assertRaisesRegex(server.DeploymentError, f"fynd: missing {key}"):
+                            server.resolve(self.root, "prod", ["postgres", "redis", "fynd"])
+        server.resolve(self.root, "prod", ["postgres", "redis", "byos"])
 
     def test_compose_file_adds_prefix_without_cli_project_override(self):
         # This direct Compose invocation includes every service, unlike resolve(),
@@ -688,11 +898,13 @@ class BootstrapRevisionTests(unittest.TestCase):
         self.run_git("-C", str(self.root), "config", "user.name", "Deployment Test")
         server_dir = self.root / "scripts/deployment"
         server_dir.mkdir(parents=True)
-        (server_dir / "server.py").write_text("""import json, subprocess, sys
+        (server_dir / "server.py").write_text(
+            """import json, subprocess, sys
 from pathlib import Path
 sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
 Path(sys.argv[1], 'bootstrap-result.json').write_text(json.dumps({'sha': sha, 'args': sys.argv[2:]}))
-""")
+"""
+        )
         (self.root / "version").write_text("first")
         self.run_git("-C", str(self.root), "add", ".")
         self.run_git("-C", str(self.root), "commit", "--quiet", "-m", "first")

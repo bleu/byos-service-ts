@@ -105,3 +105,19 @@ describe("simulation concurrency", () => {
 		).toThrow(/SIMULATION_CONCURRENCY/);
 	});
 });
+
+describe("Fynd chain configuration", () => {
+	it.each([1, 56, 8453, 43114, 42161, 999999])(
+		"accepts configured chain %i without an allowlist",
+		(chainId) => {
+			expect(
+				parseConfig({ ...base, SUBSOLVER_BEARER: "secret", CHAIN_ID: String(chainId) }).chainId,
+			).toBe(chainId);
+		},
+	);
+	it.each(["0", "-1", "1.5", "invalid", "Infinity"])("rejects invalid chain ID %s", (chainId) => {
+		expect(() => parseConfig({ ...base, SUBSOLVER_BEARER: "secret", CHAIN_ID: chainId })).toThrow(
+			/CHAIN_ID/,
+		);
+	});
+});

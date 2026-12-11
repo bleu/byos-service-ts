@@ -31,7 +31,7 @@ export interface FyndProviderConfig {
 /** A permanent startup mismatch; retrying the sidecar cannot repair it. */
 export class FyndConfigurationError extends Error {}
 
-/** BSC-only Fynd adapter. It quotes; the shared pipeline signs and submits. */
+/** Fynd adapter. It quotes; the shared pipeline signs and submits. */
 export class FyndProvider implements RouteProvider {
 	readonly name = "fynd";
 	private readonly slippageBps: number;
@@ -46,16 +46,10 @@ export class FyndProvider implements RouteProvider {
 	}
 
 	/**
-	 * Performs the static readiness check once at process startup. A Fynd
-	 * provider is deliberately BSC-only, so a mismatched sidecar is a
+	 * Performs the static readiness check once at process startup. A mismatched sidecar is a
 	 * configuration error rather than a condition to silently quote through.
 	 */
 	async initialize(): Promise<void> {
-		if (this.config.chainId !== 56) {
-			throw new FyndConfigurationError(
-				`Fynd is only supported on BSC (chain 56), got ${this.config.chainId}`,
-			);
-		}
 		if (!this.info) this.info = this.checkedInfo(await this.config.client.info());
 	}
 
@@ -75,7 +69,7 @@ export class FyndProvider implements RouteProvider {
 
 	private async findRoutes(order: CandidateOrder, limit: number): Promise<ProviderRoute[]> {
 		if (
-			order.chainId !== 56 ||
+			order.chainId !== this.config.chainId ||
 			order.remainingSell <= 0n ||
 			order.sellToken.toLowerCase() === order.buyToken.toLowerCase() ||
 			order.sellToken.toLowerCase() === BUY_ETH_ADDRESS.toLowerCase()
@@ -88,7 +82,7 @@ export class FyndProvider implements RouteProvider {
 			defaultSlippageBps: this.slippageBps,
 			correlatedSlippageBps: this.config.correlatedSlippageBps ?? DEFAULT_CORRELATED_SLIPPAGE_BPS,
 		});
-		// Fynd routes through DEX pools that use the wrapped native token (WBNB),
+		// Fynd routes through DEX pools that use the wrapped native token,
 		// but the CoW orderbook represents native buy orders with the 0xEeee…
 		// sentinel. Substitute for the fynd request; the proposal keeps the
 		// original buyToken so BYOS envelope checks pass.
@@ -149,7 +143,7 @@ export class FyndProvider implements RouteProvider {
 			.map(({ route }) => route);
 	}
 
-	private assertBscRouter(
+	private assertRouter(
 		info: InstanceInfo,
 	): asserts info is InstanceInfo & { routerAddress: Address } {
 		if (info.chainId !== this.config.chainId) {
@@ -163,7 +157,7 @@ export class FyndProvider implements RouteProvider {
 	}
 
 	private checkedInfo(info: InstanceInfo): InstanceInfo & { routerAddress: Address } {
-		this.assertBscRouter(info);
+		this.assertRouter(info);
 		return info;
 	}
 
