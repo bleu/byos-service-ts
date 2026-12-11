@@ -205,7 +205,7 @@ support for `wrappedSettle` chains.
 New proposals require positive decimal-string `gasLimit`, signed as the final
 `ProposalData` field after `nonce`. It bounds measured Trampoline execute-body gas;
 it is separate from the simulated full-settlement gas used for scoring and gas cuts.
-See [ADR-0027](docs/adr/0027-signed-execution-gas-budget.md).
+See [ADR-0028](docs/adr/0028-signed-execution-gas-budget.md).
 
 This schema needs a new immutable contract generation and fresh signatures. Drain
 old submissions before cutover; retain old configuration for financial reconciliation.

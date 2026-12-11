@@ -215,4 +215,4 @@ Keep the full-settlement gas result for scoring, gas cuts and collateral. The
 signed `gasLimit` is an execute-body success ceiling, not a replacement gas
 estimate. `Executed.gasUsed` reports the pre-refund execute-body measurement for
 sub-solver budget estimation with 10% headroom; it does not replace the financial
-full-settlement measurement. See ADR-0027.
+full-settlement measurement. See ADR-0028.
