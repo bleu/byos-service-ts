@@ -1,228 +1,195 @@
-/** Fork-only checks against the deployed BNB Enso contracts. Never broadcasts to BNB. */
-import { spawn } from "node:child_process";
-import { createServer } from "node:net";
+/** Actual Trampoline execution on disposable Anvil state; no live network required. */
 import {
+	byosDomain,
+	computeInteractionsHash,
+	hashProposalData,
+	TrampolineAbi,
+	TrampolineFactoryAbi,
+} from "@byos/common";
+import {
+	type Address,
 	createPublicClient,
 	createWalletClient,
 	encodeFunctionData,
 	erc20Abi,
+	type Hex,
 	http,
-	maxUint256,
+	keccak256,
 	parseAbi,
-	parseEther,
+	parseEventLogs,
+	toHex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { foundry } from "viem/chains";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import {
-	encodeBuyTokenSweep,
-	resolveBuyTokenSweep,
-} from "../../../apps/binance-subsolver/src/buy-token-sweep.js";
+import { encodeBuyTokenSweep } from "../../../apps/binance-subsolver/src/buy-token-sweep.js";
+import { type ChainFixture, GPV2_SETTLEMENT, spawnChain, WETH } from "./chain.js";
 
-const forkUrl = process.env.BNB_FORK_RPC_URL;
-const router = "0xF75584eF6673aD213a685a1B58Cc0330B8eA22Cf";
-const token = "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c";
-// Multicall3 provides the same ordinary-CALL execution semantics as the trampoline.
-// Funding and all writes happen exclusively on the disposable local fork.
-const holder = "0xcA11bde05977b3631167028862bE2a173976CA11";
-const settlement = "0x0000000000000000000000000000000000005678";
-const batchAbi = parseAbi([
-	"function aggregate3((address target, bool allowFailure, bytes callData)[] calls) payable returns ((bool success, bytes returnData)[] returnData)",
-]);
-const account = privateKeyToAccount(
-	"0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
-);
+describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1")("Binance Trampoline buy-token sweep", () => {
+	let chain: ChainFixture;
+	let client: ReturnType<typeof createPublicClient>;
+	let trampoline: Address;
+	let nonce = 0n;
 
-describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1" || !forkUrl)(
-	"Binance buy-token sweep on a BNB fork",
-	() => {
-		let anvil: ReturnType<typeof spawn> | undefined;
-		let publicClient: ReturnType<typeof createPublicClient>;
-		let wallet: ReturnType<typeof createWalletClient>;
-
-		beforeAll(async () => {
-			const port = await new Promise<number>((resolve, reject) => {
-				const server = createServer();
-				server.on("error", reject);
-				server.listen(0, "127.0.0.1", () => {
-					const address = server.address();
-					if (!address || typeof address === "string") return reject(new Error("No test port"));
-					server.close(() => resolve(address.port));
-				});
-			});
-			anvil = spawn(
-				"anvil",
-				["--port", String(port), "--fork-url", forkUrl!, "--chain-id", "31337"],
-				{ stdio: ["ignore", "pipe", "pipe"] },
-			);
-			await new Promise<void>((resolve, reject) => {
-				const timeout = setTimeout(() => reject(new Error("BNB fork did not start")), 45_000);
-				let output = "";
-				const onData = (chunk: Buffer) => {
-					output += chunk.toString();
-					if (output.includes("Listening on")) {
-						clearTimeout(timeout);
-						resolve();
-					}
-				};
-				anvil!.stdout?.on("data", onData);
-				anvil!.stderr?.on("data", onData);
-				anvil!.once("error", (error) => {
-					clearTimeout(timeout);
-					reject(error);
-				});
-				anvil!.once("exit", () => {
-					clearTimeout(timeout);
-					reject(new Error(output));
-				});
-			});
-			const transport = http(`http://127.0.0.1:${port}`);
-			publicClient = createPublicClient({ transport });
-			wallet = createWalletClient({ account, chain: foundry, transport });
-		}, 60_000);
-
-		afterAll(() => {
-			anvil?.kill();
+	const wallet = (index: number) =>
+		createWalletClient({
+			account: privateKeyToAccount(chain.keys[index]!),
+			chain: foundry,
+			transport: http(chain.rpcUrl),
 		});
+	const balance = (address: Address) =>
+		client.readContract({
+			address: WETH,
+			abi: erc20Abi,
+			functionName: "balanceOf",
+			args: [address],
+		});
+	const mine = async (hash: Hex) => {
+		const receipt = await client.waitForTransactionReceipt({ hash });
+		expect(receipt.status).toBe("success");
+		return receipt;
+	};
 
-		const balance = (address: `0x${string}`) =>
-			publicClient.readContract({
-				address: token,
-				abi: erc20Abi,
-				functionName: "balanceOf",
-				args: [address],
-			});
-		const mine = async (hash: `0x${string}`) => {
-			const receipt = await publicClient.waitForTransactionReceipt({ hash });
-			expect(receipt.status).toBe("success");
-		};
-
-		it.each([parseEther("0.102"), 0n])(
-			"sweeps the actual balance %s and leaves no executor allowance",
-			async (output) => {
-				const sweep = await resolveBuyTokenSweep(
-					{ shouldSweepBuyTokens: true, weirollContract: router },
-					publicClient,
-				);
-				expect(sweep).toBeDefined();
-				if (output > 0n) {
-					await mine(
-						await wallet.sendTransaction({
-							account,
-							chain: foundry,
-							to: token,
-							value: output,
-							data: "0xd0e30db0",
-						}),
-					);
-					await mine(
-						await wallet.writeContract({
-							account,
-							chain: foundry,
-							address: token,
-							abi: erc20Abi,
-							functionName: "transfer",
-							args: [holder, output],
-						}),
-					);
-				}
-				const amount = await balance(holder);
-				const before = await balance(settlement);
-				const interactions = encodeBuyTokenSweep(sweep!, token, holder, settlement);
-				await mine(
-					await wallet.writeContract({
-						account,
-						chain: foundry,
-						address: holder,
-						abi: batchAbi,
-						functionName: "aggregate3",
-						args: [
-							interactions.map(({ target, callData }) => ({
-								target,
-								allowFailure: false,
-								callData,
-							})),
-						],
-					}),
-				);
-				expect(await balance(holder)).toBe(0n);
-				expect(await balance(settlement)).toBe(before + amount);
-				expect(
-					await publicClient.readContract({
-						address: token,
-						abi: erc20Abi,
-						functionName: "allowance",
-						args: [holder, sweep!.executor],
-					}),
-				).toBe(0n);
-			},
+	beforeAll(async () => {
+		chain = await spawnChain();
+		client = createPublicClient({ chain: foundry, transport: http(chain.rpcUrl) });
+		await mine(
+			await wallet(0).writeContract({
+				address: chain.trampolineFactory,
+				abi: TrampolineFactoryAbi,
+				functionName: "ensureDeployed",
+				args: [wallet(5).account.address],
+			}),
 		);
-
-		it("rolls back the sweep and approvals when a later settlement interaction fails", async () => {
-			const sweep = await resolveBuyTokenSweep(
-				{ shouldSweepBuyTokens: true, weirollContract: router },
-				publicClient,
-			);
-			const funded = parseEther("0.007");
-			await mine(
-				await wallet.sendTransaction({
-					account,
-					chain: foundry,
-					to: token,
-					value: funded,
-					data: "0xd0e30db0",
-				}),
-			);
-			await mine(
-				await wallet.writeContract({
-					account,
-					chain: foundry,
-					address: token,
-					abi: erc20Abi,
-					functionName: "transfer",
-					args: [holder, funded],
-				}),
-			);
-			const holderBefore = await balance(holder);
-			const before = await balance(settlement);
-			const interactions = encodeBuyTokenSweep(sweep!, token, holder, settlement);
-			const hash = await wallet.writeContract({
-				account,
-				chain: foundry,
-				address: holder,
-				abi: batchAbi,
-				functionName: "aggregate3",
-				gas: 1_000_000n,
-				args: [
-					[
-						...interactions.map(({ target, callData }) => ({
-							target,
-							allowFailure: false,
-							callData,
-						})),
-						{
-							target: token,
-							allowFailure: false,
-							callData: encodeFunctionData({
-								abi: erc20Abi,
-								functionName: "transfer",
-								args: [settlement, maxUint256],
-							}),
-						},
-					],
-				],
-			});
-			expect((await publicClient.waitForTransactionReceipt({ hash })).status).toBe("reverted");
-			expect(await balance(settlement)).toBe(before);
-			expect(await balance(holder)).toBe(holderBefore);
-			expect(
-				await publicClient.readContract({
-					address: token,
-					abi: erc20Abi,
-					functionName: "allowance",
-					args: [holder, sweep!.executor],
-				}),
-			).toBe(0n);
+		trampoline = await client.readContract({
+			address: chain.trampolineFactory,
+			abi: TrampolineFactoryAbi,
+			functionName: "addressOf",
+			args: [wallet(5).account.address],
 		});
-	},
-);
+		// Exercise real execute authorization and self-call dispatch. Impersonation
+		// supplies the immutable settlement caller on this local chain only.
+		await mine(
+			await wallet(2).writeContract({
+				address: chain.escrow,
+				abi: parseAbi(["function grantRole(bytes32 role, address account)"]),
+				functionName: "grantRole",
+				args: [keccak256(new TextEncoder().encode("SUBMITTER_ROLE")), GPV2_SETTLEMENT],
+			}),
+		);
+		await client.request({
+			method: "anvil_setBalance" as never,
+			params: [GPV2_SETTLEMENT, toHex(10n ** 18n)] as never,
+		});
+		await client.request({
+			method: "anvil_impersonateAccount" as never,
+			params: [GPV2_SETTLEMENT] as never,
+		});
+	}, 30_000);
+	afterAll(() => chain?.cleanup());
+
+	async function execute(output: bigint, floor: bigint) {
+		const interactions = [
+			...(output > 0n ? [{ target: WETH, value: output, callData: "0xd0e30db0" as Hex }] : []),
+			encodeBuyTokenSweep(WETH, trampoline),
+		];
+		const proposal = {
+			orderUidHash: keccak256(toHex(++nonce)),
+			sellToken: WETH,
+			buyToken: WETH,
+			sellAmount: 0n,
+			minBuyAmount: floor,
+			quoteBuyAmount: floor,
+			validUntil: 0xffffffffn,
+			nonce,
+		};
+		const signature = await wallet(5).account.sign({
+			hash: hashProposalData(
+				byosDomain(foundry.id, chain.trampolineFactory),
+				proposal,
+				computeInteractionsHash(interactions),
+			),
+		});
+		const settlement = createWalletClient({
+			account: GPV2_SETTLEMENT,
+			chain: foundry,
+			transport: http(chain.rpcUrl),
+		});
+		const hash = await settlement.sendTransaction({
+			to: trampoline,
+			gas: 1_000_000n,
+			data: encodeFunctionData({
+				abi: TrampolineAbi,
+				functionName: "execute",
+				args: [proposal, interactions, signature],
+			}),
+		});
+		return client.waitForTransactionReceipt({ hash });
+	}
+
+	it("delivers variable output plus existing residue with one signed self-sweep", async () => {
+		const subSolver = wallet(5);
+		await mine(await subSolver.sendTransaction({ to: WETH, value: 7n, data: "0xd0e30db0" }));
+		await mine(
+			await subSolver.writeContract({
+				address: WETH,
+				abi: erc20Abi,
+				functionName: "transfer",
+				args: [trampoline, 7n],
+			}),
+		);
+		await mine(await subSolver.sendTransaction({ to: trampoline, value: 20n }));
+		const before = await balance(GPV2_SETTLEMENT);
+		const receipt = await execute(20n, 27n);
+		expect(receipt.status).toBe("success");
+		expect(await balance(trampoline)).toBe(0n);
+		expect(await balance(GPV2_SETTLEMENT)).toBe(before + 27n);
+		const events = parseEventLogs({
+			abi: TrampolineAbi,
+			logs: receipt.logs,
+			eventName: "TokenSwept",
+		});
+		expect(events).toHaveLength(1);
+		expect(events[0]?.args).toEqual({ _token: WETH, _amount: 27n });
+	});
+
+	it("skips an empty balance without a sweep event", async () => {
+		const receipt = await execute(0n, 0n);
+		expect(receipt.status).toBe("success");
+		expect(
+			parseEventLogs({ abi: TrampolineAbi, logs: receipt.logs, eventName: "TokenSwept" }),
+		).toEqual([]);
+	});
+
+	it("rejects a direct sub-solver call", async () => {
+		await expect(
+			client.simulateContract({
+				account: wallet(5).account,
+				address: trampoline,
+				abi: TrampolineAbi,
+				functionName: "sweepToken",
+				args: [WETH],
+			}),
+		).rejects.toThrow("Trampoline_OnlySelf");
+	});
+
+	it("rolls back output, sweep and nonce consumption when the floor fails", async () => {
+		await mine(await wallet(5).sendTransaction({ to: trampoline, value: 20n }));
+		const before = await balance(GPV2_SETTLEMENT);
+		const nativeBefore = await client.getBalance({ address: trampoline });
+		const receipt = await execute(20n, 21n);
+		expect(receipt.status).toBe("reverted");
+		expect(receipt.logs).toEqual([]);
+		expect(await balance(GPV2_SETTLEMENT)).toBe(before);
+		expect(await balance(trampoline)).toBe(0n);
+		expect(await client.getBalance({ address: trampoline })).toBe(nativeBefore);
+		expect(
+			await client.readContract({
+				address: trampoline,
+				abi: TrampolineAbi,
+				functionName: "noncesUsed",
+				args: [nonce],
+			}),
+		).toBe(false);
+	});
+});

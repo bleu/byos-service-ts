@@ -76,35 +76,29 @@ one proposal ID. HTTP 429 stops further submissions until the retry window.
 
 ## Buy-token sweeping
 
-`SHOULD_SWEEP_BUY_TOKENS` defaults to `true`. When enabled, `WEIROLL_CONTRACT`
-is required and must point to an **EnsoRouter**, not the delegatecall-only
-Weiroll singleton used by CoW Shed. For BNB mainnet, use
-`0xF75584eF6673aD213a685a1B58Cc0330B8eA22Cf`
-([deployment record](https://github.com/EnsoBuild/shortcuts-client-contracts/blob/main/broadcast/EnsoRouterDeployer.s.sol/56/run-latest.json)).
-Startup resolves `shortcuts()` and checks that the executor has code and
-recognizes the configured router through `executor()`. Other chains require a
-compatible deployment on that chain. No deployment lookup runs while building routes.
+`SHOULD_SWEEP_BUY_TOKENS` defaults to `true`. After the Binance swap, the signed
+route calls `sweepToken(buyToken)` on its own Trampoline. The helper transfers the
+full execution-time ERC20 balance to immutable settlement, including existing
+residue and deposits after signing. No external router, executor, token approval,
+or deployment lookup is required for sweeping.
 
-After the Binance swap, the route temporarily approves the executor, calls the
-router with a Weiroll program that reads `buyToken.balanceOf(trampoline)` and
-transfers that amount to settlement, then revokes the approval. These calls are
-atomic with the settlement. Approval must go to the resolved executor, not the
-router, and must be revoked because anyone can submit programs through the router.
-The sweep includes existing balances of that buy token. It does not sweep other
-tokens or native currency. Observed delivery above Binance's guaranteed minimum raises the bid to the
-midpoint (rounded down), with `minBuyAmount = quoteBuyAmount`. Delivery below
-that signed floor will revert during execution.
+Observed delivery above Binance's guaranteed minimum raises the bid to the midpoint
+(rounded down), with `minBuyAmount = quoteBuyAmount`. Delivery below the signed floor
+reverts. Native-buy routes sweep the wrapped native token; the driver unwraps it.
+The helper does not sweep native currency or other tokens.
 
-Set `SHOULD_SWEEP_BUY_TOKENS=false` to preserve the previous behavior: transfer
-only `minReceiveAmount` to settlement and leave surplus in the trampoline.
-`WEIROLL_CONTRACT` can be omitted when sweeping is disabled. Existing deployments
-must configure the router or explicitly disable sweeping before upgrading.
+This requires the new immutable contract generation from
+[contracts PR #50](https://github.com/bleu/byos-contracts/pull/50), specified in
+the [shared spec](https://bleu.github.io/byos-docs/design-document#residue). Configure its
+matching factory/address/domain before enabling sweeping. Set
+`SHOULD_SWEEP_BUY_TOKENS=false` on older instances or to transfer only
+`minReceiveAmount` and retain surplus. No proposal schema change is needed.
 
-Validate the deployed executor on a disposable BNB fork (requires Anvil):
+Validate the signed sweep against the real contracts on disposable local Anvil state:
 
 ```sh
-RUN_ONCHAIN_TESTS=1 BNB_FORK_RPC_URL=https://bsc-dataseed.bnbchain.org \
-  pnpm test:onchain tests/onchain/src/binance-buy-token-sweep.test.ts
+RUN_ONCHAIN_TESTS=1 ANVIL_STATE_PATH=/absolute/path/to/anvil-state.json \
+  pnpm exec vitest run --project onchain src/binance-buy-token-sweep.test.ts
 ```
 
 ## Local bid simulation
