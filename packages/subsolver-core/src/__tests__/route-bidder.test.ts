@@ -35,7 +35,12 @@ const order: OrderbookOrder = {
 const route: ProviderRoute = { quoteBuyAmount: 1010n, minBuyAmount: 1010n, interactions: [] };
 const expiry = () => BigInt(Math.floor(Date.now() / 1000) + 60);
 
-function event(delta = 1020n, emitter = trampoline, hash = keccak256(order.uid)) {
+function event(
+	delta = 1020n,
+	emitter = trampoline,
+	hash = keccak256(order.uid),
+	gasUsed = 80_001n,
+) {
 	return {
 		address: emitter,
 		topics: encodeEventTopics({
@@ -44,8 +49,8 @@ function event(delta = 1020n, emitter = trampoline, hash = keccak256(order.uid))
 			args: { _orderUidHash: hash },
 		}),
 		data: encodeAbiParameters(
-			[{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }],
-			[delta, 1010n, 1010n],
+			[{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" }],
+			[delta, 1010n, 1010n, gasUsed],
 		),
 	};
 }
@@ -116,7 +121,7 @@ describe("simulation-priced sub-solver routes", () => {
 		expect(await (await create())(order, route, expiry())).toMatchObject({
 			minBuyAmount: quote,
 			quoteBuyAmount: quote,
-			gasLimit: 180_000n,
+			gasLimit: 88_002n,
 		});
 		expect(route.quoteBuyAmount).toBe(1010n);
 	});
@@ -166,16 +171,39 @@ describe("simulation-priced sub-solver routes", () => {
 		{ logs: [event()], status: "0x0" as Hex },
 		{ logs: [event(0n)] },
 		{ fail: true },
-		{ gasUsed: null },
-		{ gasUsed: "0x0" as Hex },
+		{ logs: [event(), event()] },
+		{ logs: [event(1020n, trampoline, keccak256(order.uid), 0n)] },
+		{ logs: [event(1020n, trampoline, keccak256(order.uid), 5_000_001n)] },
+		{
+			logs: [
+				{
+					...event(),
+					data: encodeAbiParameters(
+						[{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }],
+						[1020n, 1010n, 1010n],
+					),
+				},
+			],
+		},
 	])("never submits an unverified delivery: %j", async (options) => {
 		const { create } = setup(options);
 		expect(await (await create())(order, route, expiry())).toBeNull();
 	});
 
+	it.each([null, "0x0" as Hex, "0xf4240" as Hex])(
+		"derives the budget from the event, independently of settlement gas %s",
+		async (gasUsed) => {
+			const { create } = setup({ gasUsed });
+			expect(await (await create())(order, route, expiry())).toMatchObject({ gasLimit: 88_002n });
+		},
+	);
+
 	it("uses trace fallback only on availability failure, with identical authorization overrides", async () => {
 		const { create, request } = setup({ trace: true });
-		expect(await (await create())(order, route, expiry())).toMatchObject({ quoteBuyAmount: 1015n });
+		expect(await (await create())(order, route, expiry())).toMatchObject({
+			quoteBuyAmount: 1015n,
+			gasLimit: 88_002n,
+		});
 		expect(request.mock.calls.map(([rpc]) => rpc.method)).toEqual([
 			"eth_simulateV1",
 			"eth_estimateGas",

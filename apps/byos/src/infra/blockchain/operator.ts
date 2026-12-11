@@ -1,4 +1,9 @@
-import { EscrowAbi, TrampolineAbi, TrampolineFactoryAbi } from "@byos/common";
+import {
+	EscrowAbi,
+	LegacyTrampolineExecutedAbi,
+	TrampolineAbi,
+	TrampolineFactoryAbi,
+} from "@byos/common";
 import type { Address, Hex, PublicClient, WalletClient } from "viem";
 import { decodeEventLog, encodeFunctionData, keccak256 } from "viem";
 import type { ExecutedExpectation } from "../../domain/penalty.js";
@@ -91,7 +96,7 @@ export class EscrowOperator {
 			try {
 				events.push(
 					decodeEventLog({
-						abi: TrampolineAbi,
+						abi: expected.gasLimit === null ? LegacyTrampolineExecutedAbi : TrampolineAbi,
 						eventName: "Executed",
 						data: log.data,
 						topics: log.topics,

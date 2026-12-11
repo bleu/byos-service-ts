@@ -110,9 +110,9 @@ export const TrampolineAbi = [
 				internalType: "address",
 			},
 			{
-				name: "_domainSeparator",
-				type: "bytes32",
-				internalType: "bytes32",
+				name: "_chainId",
+				type: "uint256",
+				internalType: "uint256",
 			},
 			{
 				name: "_escrow",
@@ -229,6 +229,49 @@ export const TrampolineAbi = [
 	},
 	{
 		type: "function",
+		name: "eip712Domain",
+		inputs: [],
+		outputs: [
+			{
+				name: "_fields",
+				type: "bytes1",
+				internalType: "bytes1",
+			},
+			{
+				name: "_name",
+				type: "string",
+				internalType: "string",
+			},
+			{
+				name: "_version",
+				type: "string",
+				internalType: "string",
+			},
+			{
+				name: "_chainId",
+				type: "uint256",
+				internalType: "uint256",
+			},
+			{
+				name: "_verifyingContract",
+				type: "address",
+				internalType: "address",
+			},
+			{
+				name: "_salt",
+				type: "bytes32",
+				internalType: "bytes32",
+			},
+			{
+				name: "_extensions",
+				type: "uint256[]",
+				internalType: "uint256[]",
+			},
+		],
+		stateMutability: "view",
+	},
+	{
+		type: "function",
 		name: "execute",
 		inputs: [
 			{
@@ -334,6 +377,25 @@ export const TrampolineAbi = [
 		stateMutability: "view",
 	},
 	{
+		type: "function",
+		name: "sweepToken",
+		inputs: [
+			{
+				name: "_token",
+				type: "address",
+				internalType: "address",
+			},
+		],
+		outputs: [],
+		stateMutability: "nonpayable",
+	},
+	{
+		type: "event",
+		name: "EIP712DomainChanged",
+		inputs: [],
+		anonymous: false,
+	},
+	{
 		type: "event",
 		name: "Executed",
 		inputs: [
@@ -357,6 +419,12 @@ export const TrampolineAbi = [
 			},
 			{
 				name: "_ceiling",
+				type: "uint256",
+				indexed: false,
+				internalType: "uint256",
+			},
+			{
+				name: "_gasUsed",
 				type: "uint256",
 				indexed: false,
 				internalType: "uint256",
@@ -398,6 +466,25 @@ export const TrampolineAbi = [
 				type: "address",
 				indexed: true,
 				internalType: "address",
+			},
+		],
+		anonymous: false,
+	},
+	{
+		type: "event",
+		name: "TokenSwept",
+		inputs: [
+			{
+				name: "_token",
+				type: "address",
+				indexed: true,
+				internalType: "address",
+			},
+			{
+				name: "_amount",
+				type: "uint256",
+				indexed: false,
+				internalType: "uint256",
 			},
 		],
 		anonymous: false,
@@ -458,6 +545,11 @@ export const TrampolineAbi = [
 	{
 		type: "error",
 		name: "Trampoline_NonceAlreadyUsed",
+		inputs: [],
+	},
+	{
+		type: "error",
+		name: "Trampoline_OnlySelf",
 		inputs: [],
 	},
 	{

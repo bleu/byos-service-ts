@@ -57,8 +57,13 @@ function executedLog(
 			args: { _orderUidHash: terms.orderUidHash ?? ORDER_UID_HASH },
 		}) as Hex[],
 		data: encodeAbiParameters(
-			[{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }],
-			[delta, terms.floor ?? EXPECTED.minBuyAmount, terms.ceiling ?? EXPECTED.quoteBuyAmount],
+			[{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" }],
+			[
+				delta,
+				terms.floor ?? EXPECTED.minBuyAmount,
+				terms.ceiling ?? EXPECTED.quoteBuyAmount,
+				100_000n,
+			],
 		),
 	};
 }
@@ -264,7 +269,7 @@ describe("EscrowOperator.readExecutedDelta", () => {
 			}),
 		).toBe(995n);
 	});
-	it("reads new generation delivery without gas telemetry", async () => {
+	it("reads new generation delivery with execute-body gas telemetry", async () => {
 		const operator = operatorAt(
 			fakeNode({ settlementLogs: [executedLog(TRAMPOLINE, 995n)] }).transport,
 		);

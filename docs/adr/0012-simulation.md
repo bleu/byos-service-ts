@@ -25,7 +25,7 @@ Because the order is real, the user has genuinely approved the vault relayer and
 
 Since COW-1297, simulation uses `eth_simulateV1` (Geth's `blockStateCalls` API) instead of `eth_estimateGas`. The reasons:
 
-1. **Event logs are available.** `eth_simulateV1` returns the logs emitted during simulation, including the Trampoline's `Executed(_orderUidHash, _delta, _floor, _ceiling)` event. `_delta` is the actual buy-token amount the route delivered to the settlement — the authoritative simulation result that backs the clearing price.
+1. **Event logs are available.** `eth_simulateV1` returns the logs emitted during simulation, including the Trampoline's `Executed(_orderUidHash, _delta, _floor, _ceiling, _gasUsed)` event. `_delta` is the actual buy-token amount the route delivered to the settlement — the authoritative simulation result that backs the clearing price.
 2. **Revert data is always present.** Reverts return `call.status == "0x0"` with revert data in `call.returnData` (and `call.error.data` as a fallback), giving a readable revert reason for debugging.
 3. **Same trip count.** A single `eth_simulateV1` replaces a single `eth_estimateGas`.
 
@@ -213,5 +213,6 @@ original diagnostic. Historical null rows are not reconstructed automatically.
 
 Keep the full-settlement gas result for scoring, gas cuts and collateral. The
 signed `gasLimit` is an execute-body success ceiling, not a replacement gas
-estimate. `Executed` carries no gas telemetry; a successful execution already
-proves that the contract gas check passed. See ADR-0027.
+estimate. `Executed.gasUsed` reports the pre-refund execute-body measurement for
+sub-solver budget estimation with 10% headroom; it does not replace the financial
+full-settlement measurement. See ADR-0027.

@@ -195,7 +195,7 @@ describe.skipIf(!ENABLED)("on-chain settlement", () => {
 			};
 			const signature = await subSolver.sign({
 				hash: hashProposalData(
-					byosDomain(foundry.id, chain.trampolineFactory),
+					byosDomain(foundry.id, trampoline),
 					proposal,
 					computeInteractionsHash(route),
 				),

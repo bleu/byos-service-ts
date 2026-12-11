@@ -79,5 +79,5 @@ configured independently to tune RPC capacity without changing quote concurrency
 
 Use a 5,000,000-gas provisional signed budget for discovery simulation. Read the
 matching event's execute-body usage, then sign the final bid with measured usage
-plus 20% (rounded up) and 30,000 gas. The BYOS service independently simulates that
+plus 10% (rounded up), using `ceil(gasUsed * 110 / 100)`. The BYOS service independently simulates that
 final signed proposal before admitting it. Keep the provider route unchanged.

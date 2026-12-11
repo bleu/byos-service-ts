@@ -108,7 +108,7 @@ describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1")("sub-solver simulation pr
 			settlement: GPV2_SETTLEMENT,
 			trampoline,
 			factory: chain.trampolineFactory,
-			domain: byosDomain(foundry.id, chain.trampolineFactory),
+			domain: byosDomain(foundry.id, trampoline),
 			signFn: (params) => wallet.signTypedData(params),
 			logger: {
 				debug() {},

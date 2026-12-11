@@ -7,8 +7,8 @@ Spec: docs/shared/design-document.md#signed-execution-gas-budget
 
 ## Context
 
-The contract generation adds a signed execute-body budget without emitting gas
-telemetry. Existing service gas estimates cover the whole settlement.
+The contract generation adds a signed execute-body budget and emits the exact
+pre-refund measurement in Executed. Existing service gas estimates cover the whole settlement.
 
 ## Decision
 
@@ -16,15 +16,22 @@ Carry the signed value unchanged through the API, candidate store, signing,
 calldata and history. Keep financial gas measurements separate so a declared
 ceiling cannot influence pricing. Preserve legacy NULL values instead of
 inventing a commitment absent from historical signatures. Decode historical
-receipts using their stored Trampoline address and the same four-field `Executed` event ABI.
+receipts using their stored Trampoline address and legacy four-field ABI. New
+receipts use `Executed(orderUidHash, delta, floor, ceiling, gasUsed)`.
 
 Clients that simulate locally derive a budget with explicit headroom. The shared
-pipeline uses full-settlement simulated gas with 50% plus 30,000 gas headroom,
-then re-signs. The 50% allows undoing a maximum 20% refund (25% uplift)
-and adding 20% execution headroom. This is a conservative estimate, not
-execute-body telemetry. Simpler
-baseline and private-MM clients explicitly sign 1,000,000 gas. The service validates
-the final signed proposal, including the contract gas check.
+Fynd/Binance pipeline uses a generous provisional signed limit, reads `gasUsed`
+from exactly one matching Executed event, and signs the final bid with
+`ceil(gasUsed * 110 / 100)`. Reject missing, duplicate, zero or over-budget event
+measurements. The 10% buffer allows for execution variance but does not guarantee
+success. Do not add full-settlement costs or a refund adjustment: the event reports
+execute-body gas before refunds. Simpler baseline and private-MM clients explicitly
+sign 1,000,000 gas. The service validates the final signed proposal independently.
+
+Keep the post-execution check to avoid per-call accounting or a separate executor's
+call/copy/dispatch overhead. The driver separately estimates and caps the whole
+settlement transaction. This bounds transaction expenditure but does not stop a
+failed proposal at its signed budget; gas spent before a revert is still charged.
 
 ## Alternatives considered
 

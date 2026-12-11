@@ -71,14 +71,8 @@ function buildExecutedLog(trampoline: Address, orderUidHash: Hex, delta: bigint)
 	}) as [Hex, Hex];
 
 	const data = encodeAbiParameters(
-		[
-			{ type: "uint256" },
-			{ type: "uint256" },
-			{ type: "uint256" },
-			{ type: "uint256" },
-			{ type: "uint256" },
-		],
-		[delta, 0n, 0n, 1_000_000n, 100_000n],
+		[{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" }],
+		[delta, 0n, 0n, 100_000n],
 	);
 
 	return { address: trampoline as Hex, topics, data };

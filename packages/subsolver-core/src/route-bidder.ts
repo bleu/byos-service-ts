@@ -252,6 +252,8 @@ export async function createRouteBidder(config: BidderConfig): Promise<RouteBidd
 				throw new Error(reason);
 			}
 			let delivered: bigint | undefined;
+			let executeGasUsed: bigint | undefined;
+			let matchingEvents = 0;
 			for (const log of call.logs) {
 				if (log.address.toLowerCase() !== trampoline.toLowerCase()) continue;
 				try {
@@ -268,16 +270,23 @@ export async function createRouteBidder(config: BidderConfig): Promise<RouteBidd
 					)
 						continue;
 					delivered = event.args._delta;
+					executeGasUsed = event.args._gasUsed;
+					matchingEvents++;
 				} catch {
 					/* Other events cannot supply delivery. */
 				}
 			}
-			if (delivered === undefined || delivered < route.minBuyAmount)
+			if (
+				matchingEvents !== 1 ||
+				delivered === undefined ||
+				delivered < route.minBuyAmount ||
+				executeGasUsed === undefined ||
+				executeGasUsed <= 0n ||
+				executeGasUsed > proposal.gasLimit
+			)
 				throw new Error("Missing valid Executed delivery");
-			// The contract enforces the execute-body budget; Executed carries only delivery.
-			// Whole-settlement gas is a conservative basis. Allow 25% to undo the maximum
-			// 20% refund, then 20% execution headroom, plus 30,000 gas (1.25 * 1.2 = 1.5).
-			const settlementGasUsed = BigInt(parseEstimatedGas(call.gasUsed));
+			// The event reports the exact pre-refund measurement checked by the contract.
+			// Add 10% execution headroom, rounding up; settlement gas has a different scope.
 			const quote =
 				delivered > route.quoteBuyAmount
 					? route.quoteBuyAmount + (delivered - route.quoteBuyAmount) / 2n
@@ -296,7 +305,7 @@ export async function createRouteBidder(config: BidderConfig): Promise<RouteBidd
 				...route,
 				minBuyAmount: quote,
 				quoteBuyAmount: quote,
-				gasLimit: (settlementGasUsed * 3n + 1n) / 2n + 30_000n,
+				gasLimit: (executeGasUsed * 11n + 9n) / 10n,
 			};
 		} catch (error) {
 			config.logger.warn({ orderUid: order.uid, err: error }, "route simulation failed");
