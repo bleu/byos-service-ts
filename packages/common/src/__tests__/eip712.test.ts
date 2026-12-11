@@ -33,7 +33,7 @@ describe("EIP-712", () => {
 		it("matches the on-chain PROPOSAL_TYPEHASH constant", () => {
 			const manual = keccak256(
 				new TextEncoder().encode(
-					"ProposalData(bytes32 orderUidHash,address sellToken,address buyToken,uint256 sellAmount,uint256 minBuyAmount,uint256 quoteBuyAmount,bytes32 interactionsHash,uint256 validUntil,uint256 nonce)",
+					"ProposalData(bytes32 orderUidHash,address sellToken,address buyToken,uint256 sellAmount,uint256 minBuyAmount,uint256 quoteBuyAmount,bytes32 interactionsHash,uint256 validUntil,uint256 nonce,uint256 gasLimit)",
 				),
 			);
 			expect(manual).toBe(PROPOSAL_TYPEHASH);
@@ -82,6 +82,7 @@ describe("EIP-712", () => {
 					sellAmount: BigInt(vector.sellAmount),
 					minBuyAmount: BigInt(vector.minBuyAmount),
 					quoteBuyAmount: BigInt(vector.quoteBuyAmount),
+					gasLimit: BigInt(vector.gasLimit),
 					validUntil: BigInt(vector.validUntil),
 					nonce: BigInt(vector.nonce),
 				};
@@ -99,6 +100,7 @@ describe("EIP-712", () => {
 					sellAmount: BigInt(vector.sellAmount),
 					minBuyAmount: BigInt(vector.minBuyAmount),
 					quoteBuyAmount: BigInt(vector.quoteBuyAmount),
+					gasLimit: BigInt(vector.gasLimit),
 					validUntil: BigInt(vector.validUntil),
 					nonce: BigInt(vector.nonce),
 				};
@@ -128,6 +130,7 @@ describe("EIP-712", () => {
 				sellAmount: 1_000_000n,
 				minBuyAmount: 990_000n,
 				quoteBuyAmount: 990_000n,
+				gasLimit: 1_000_000n,
 				validUntil: 1_700_000_000n,
 				nonce: 42n,
 			};
@@ -166,6 +169,7 @@ describe("EIP-712", () => {
 				sellAmount: 500_000n,
 				minBuyAmount: 495_000n,
 				quoteBuyAmount: 495_000n,
+				gasLimit: 1_000_000n,
 				validUntil: 1_700_000_000n,
 				nonce: 1n,
 			};

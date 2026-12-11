@@ -98,6 +98,7 @@ async function seedSimulatedProposal(
 		sellAmount: 10n ** 18n,
 		minBuyAmount: buyAmount,
 		quoteBuyAmount: buyAmount,
+		gasLimit: 1_000_000n,
 		sellToken: SELL_TOKEN as Address,
 		buyToken: BUY_TOKEN as Address,
 		gasUsed: 150_000n,
@@ -142,6 +143,7 @@ describe("/solve", () => {
 					sellAmount: 10n ** 18n,
 					minBuyAmount: quote,
 					quoteBuyAmount: quote,
+					gasLimit: 1_000_000n,
 				});
 				expect(response.status).toBe(200);
 				return (await response.json()).id as number;
@@ -336,6 +338,7 @@ describe("same-sub-solver alternatives", () => {
 					sellAmount: 10n ** 18n,
 					minBuyAmount: 10n ** 18n,
 					quoteBuyAmount: amount * 10n ** 18n,
+					gasLimit: 1_000_000n,
 				});
 				if (nonce === 7002n) {
 					expect(response.status).toBe(400);
@@ -380,6 +383,7 @@ describe("same-sub-solver alternatives", () => {
 					sellAmount: 10n ** 18n,
 					minBuyAmount: 2n * 10n ** 18n,
 					quoteBuyAmount: 2n * 10n ** 18n,
+					gasLimit: 1_000_000n,
 				});
 				ids.push((await response.json()).id);
 			}

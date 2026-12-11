@@ -98,6 +98,7 @@ async function seedActive(
 		sellAmount,
 		minBuyAmount,
 		quoteBuyAmount: minBuyAmount,
+		gasLimit: 1_000_000n,
 		gasUsed,
 		trampoline: "0x0000000000000000000000000000000000000000" as Address,
 		auctionId,
@@ -235,6 +236,7 @@ describe("/solve economics", () => {
 			sellAmount: 1_000_000_000n,
 			minBuyAmount: 1_000_000_000n,
 			quoteBuyAmount: 1_000_000_000n,
+			gasLimit: 1_000_000n,
 			gasUsed: null,
 			trampoline: "0x0000000000000000000000000000000000000000" as Address,
 		});
@@ -331,6 +333,7 @@ describe("/solve economics", () => {
 			sellAmount: 1_000n,
 			minBuyAmount: 950n,
 			quoteBuyAmount: 950n,
+			gasLimit: 1_000_000n,
 		});
 
 		const auction = auctionJson(u, "sell", "1000", "900", "0");
@@ -351,6 +354,7 @@ describe("/solve economics", () => {
 			sellAmount: 2_000n,
 			minBuyAmount: 1_900n,
 			quoteBuyAmount: 1_900n,
+			gasLimit: 1_000_000n,
 			gasUsed: 200_000n,
 			trampoline: TRAMPOLINE,
 		});
@@ -404,6 +408,7 @@ describe("/solve economics", () => {
 			sellAmount: 1_000n,
 			minBuyAmount: 950n,
 			quoteBuyAmount: 950n,
+			gasLimit: 1_000_000n,
 			gasUsed: 200_000n,
 			trampoline: TRAMPOLINE,
 			interactions: route,
@@ -427,6 +432,7 @@ describe("/solve economics", () => {
 				sellAmount: 1_000n,
 				minBuyAmount: 950n,
 				quoteBuyAmount: 950n,
+				gasLimit: 1_000_000n,
 				validUntil: 2n ** 40n,
 				nonce: 999n,
 			},
@@ -455,6 +461,7 @@ describe("/solve economics", () => {
 			sellAmount: 1_000n,
 			minBuyAmount: 950n,
 			quoteBuyAmount: 950n,
+			gasLimit: 1_000_000n,
 			gasUsed: 200_000n,
 			trampoline: null,
 		});

@@ -35,3 +35,4 @@ This directory holds the ADRs for the BYOS service. Domain ADRs (0001–0003, 00
 - [0023 — Sub-solver Cycles Keep Late Routes](0023-subsolver-late-routes.md): fire-and-forget concurrent cycles, streamed submissions, per-order in-flight dedupe
 
 - [0026 — Sub-solver Simulation Bids](0026-subsolver-simulation-bids.md): shortlist alternatives by output, measure delivery without user signatures, and sign equal midpoint floor/quote
+- [0028 — Signed Execution Gas Budget](0028-signed-execution-gas-budget.md): carry the sub-solver-signed `gasLimit` unchanged and decode `gasUsed` from the five-field `Executed` event

@@ -18,6 +18,7 @@ const proposal = {
 	sellAmount: "1000",
 	minBuyAmount: "990",
 	quoteBuyAmount: "990",
+	gasLimit: "1000000",
 	interactions: [interaction],
 	validUntil: "2000000000",
 	nonce: "0",

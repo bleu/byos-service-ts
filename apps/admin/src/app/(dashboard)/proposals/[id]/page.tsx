@@ -117,6 +117,9 @@ export default async function ProposalDetailPage({
               <span className="text-dim font-mono text-[12px]">—</span>
             )}
           </Field>
+          <Field label="Signed execute gas limit">
+            <span className="font-mono text-[12px] text-muted">{proposal.gasLimit ?? "Legacy proposal"}</span>
+          </Field>
           <Field label="Created">
             <span className="font-mono text-[12px] text-muted">{isoZ(proposal.createdAt)}</span>
           </Field>

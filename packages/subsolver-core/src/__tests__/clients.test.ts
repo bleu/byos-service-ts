@@ -74,6 +74,7 @@ describe("shared API clients", () => {
 				sellAmount: 10n,
 				minBuyAmount: 9n,
 				quoteBuyAmount: 11n,
+				gasLimit: 1_000_000n,
 				interactions: [],
 				validUntil: 60n,
 				nonce: 1n,

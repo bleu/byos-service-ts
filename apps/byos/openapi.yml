@@ -759,6 +759,7 @@ components:
         - sellAmount
         - minBuyAmount
         - quoteBuyAmount
+        - gasLimit
         - interactions
         - validUntil
         - nonce
@@ -785,6 +786,11 @@ components:
           description: Minimum buy-token amount the proposal must deliver on-chain.
           allOf:
             - $ref: "#/components/schemas/U256"
+        gasLimit:
+          type: string
+          pattern: '^[0-9]+$'
+          description: Signed maximum measured execute-body gas. Positive uint256 on submission; null only for historical responses. Excludes the final check/event and surrounding settlement.
+          example: '1000000'
         quoteBuyAmount:
           description: |
             The orderbook quote amount at submission time, used for buffer
@@ -910,6 +916,7 @@ components:
         - sellAmount
         - minBuyAmount
         - quoteBuyAmount
+        - gasLimit
         - validUntil
         - status
         - createdAt
@@ -929,6 +936,12 @@ components:
           $ref: "#/components/schemas/U256"
         minBuyAmount:
           $ref: "#/components/schemas/U256"
+        gasLimit:
+          type: string
+          nullable: true
+          pattern: '^[0-9]+$'
+          description: Signed maximum measured execute-body gas. Positive uint256 on submission; null only for historical responses. Excludes the final check/event and surrounding settlement.
+          example: '1000000'
         quoteBuyAmount:
           $ref: "#/components/schemas/U256"
         validUntil:

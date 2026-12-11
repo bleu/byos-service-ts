@@ -260,6 +260,7 @@ export interface ProposalDetail {
 		buyToken: string;
 		sellAmount: string;
 		minBuyAmount: string;
+		gasLimit: string | null;
 		penaltyTxHash: string | null;
 		simulationFailureParams: unknown | null;
 	};
@@ -280,6 +281,7 @@ export async function getProposalDetail(db: Db, id: number): Promise<ProposalDet
 			buyToken: proposalsLog.buyToken,
 			sellAmount: proposalsLog.sellAmount,
 			minBuyAmount: proposalsLog.minBuyAmount,
+			gasLimit: proposalsLog.gasLimit,
 			settlementTxHash: proposalsLog.settlementTxHash,
 			penaltyTxHash: proposalsLog.penaltyTxHash,
 			simulationFailureParams: proposalsLog.simulationFailureParams,

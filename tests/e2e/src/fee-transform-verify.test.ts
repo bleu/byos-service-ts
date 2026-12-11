@@ -89,6 +89,7 @@ describe("fee transform verification (COW-1240)", () => {
 				sellAmount,
 				minBuyAmount,
 				quoteBuyAmount,
+				gasLimit: 1_000_000n,
 				interactions,
 			},
 			90_000,
@@ -149,6 +150,7 @@ describe("fee transform verification (COW-1240)", () => {
 			sellAmount: bigint;
 			minBuyAmount: bigint;
 			quoteBuyAmount: bigint;
+			gasLimit: bigint;
 			validUntil: bigint;
 			nonce: bigint;
 		};

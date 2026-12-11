@@ -46,6 +46,7 @@ function matchingProposal(overrides?: Partial<Proposal>): Proposal {
 		sellAmount: 1_000_000n,
 		minBuyAmount: 990_000n,
 		quoteBuyAmount: 990_000n,
+		gasLimit: 1_000_000n,
 		sellToken: "0xB1F1ee126e9c96231Cc3d3fAD7C08b4cf873b1f1",
 		buyToken: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
 		interactions: [],
@@ -178,6 +179,7 @@ describe("order envelope", () => {
 				sellAmount: 500_000n,
 				minBuyAmount: 500_000n,
 				quoteBuyAmount: 500_000n,
+				gasLimit: 1_000_000n,
 			});
 			expect(checkEnvelope(record, proposal)).toBeNull();
 		});
@@ -187,6 +189,7 @@ describe("order envelope", () => {
 				sellAmount: 500_000n,
 				minBuyAmount: 490_000n,
 				quoteBuyAmount: 500_000n,
+				gasLimit: 1_000_000n,
 			});
 			expect(checkEnvelope(record, proposal)).toBeNull();
 		});
@@ -207,6 +210,7 @@ describe("order envelope", () => {
 				sellAmount: 500_000n,
 				minBuyAmount: 489_999n,
 				quoteBuyAmount: 489_999n,
+				gasLimit: 1_000_000n,
 			});
 			expect(checkEnvelope(record, proposal)).toBe("AmountMismatch");
 		});
@@ -217,6 +221,7 @@ describe("order envelope", () => {
 				sellAmount: 500_000n,
 				minBuyAmount: 489_999n,
 				quoteBuyAmount: 500_000n,
+				gasLimit: 1_000_000n,
 			});
 			expect(checkEnvelope(record, proposal)).toBe("AmountMismatch");
 		});
@@ -231,6 +236,7 @@ describe("order envelope", () => {
 			const proposal = matchingProposal({
 				minBuyAmount: 490_000n,
 				quoteBuyAmount: 490_000n,
+				gasLimit: 1_000_000n,
 				sellAmount: 500_000n,
 			});
 			expect(checkEnvelope(record, proposal)).toBeNull();
@@ -250,6 +256,7 @@ describe("order envelope", () => {
 			const proposal = matchingProposal({
 				minBuyAmount: 490_000n,
 				quoteBuyAmount: 490_000n,
+				gasLimit: 1_000_000n,
 				sellAmount: 0n,
 			});
 			expect(checkEnvelope(record, proposal)).toBe("AmountMismatch");
@@ -259,6 +266,7 @@ describe("order envelope", () => {
 			const proposal = matchingProposal({
 				minBuyAmount: 480_000n,
 				quoteBuyAmount: 490_000n,
+				gasLimit: 1_000_000n,
 				sellAmount: 500_000n,
 			});
 			expect(checkEnvelope(record, proposal)).toBe("AmountMismatch");

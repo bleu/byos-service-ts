@@ -60,6 +60,7 @@ export class ByosClient {
 				sellAmount: proposal.sellAmount.toString(),
 				minBuyAmount: proposal.minBuyAmount.toString(),
 				quoteBuyAmount: proposal.quoteBuyAmount.toString(),
+				gasLimit: proposal.gasLimit.toString(),
 				interactions: proposal.interactions.map((interaction) => ({
 					target: interaction.target,
 					value: interaction.value.toString(),

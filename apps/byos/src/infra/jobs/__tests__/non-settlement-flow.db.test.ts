@@ -48,6 +48,7 @@ async function bid(): Promise<number> {
 		sellAmount: 100n,
 		minBuyAmount: 90n,
 		quoteBuyAmount: 90n,
+		gasLimit: 1_000_000n,
 		sellToken: subSolver,
 		buyToken: subSolver,
 		interactions: [],

@@ -162,6 +162,7 @@ it(`all ${N} concurrent orders settle with overlapping sub-solver proposals`, {
 					sellAmount: SELL_AMOUNT,
 					minBuyAmount,
 					quoteBuyAmount: assignment.winner ? quoteBuyAmount : (quoteBuyAmount * 9995n) / 10000n,
+					gasLimit: 1_000_000n,
 					interactions,
 					validUntilOffset: 300,
 				},

@@ -155,6 +155,7 @@ describe("Fynd alternative submissions", () => {
 		const routes = [110n, 120n, 130n].map((amount) => ({
 			minBuyAmount: amount,
 			quoteBuyAmount: amount,
+			gasLimit: 1_000_000n,
 			interactions: [],
 		}));
 		const quoteMany = vi.fn(async () => routes);
@@ -292,6 +293,7 @@ describe("Fynd simulated bids", () => {
 		expect(submit.mock.calls[0]![0]).toMatchObject({
 			minBuyAmount: 115n,
 			quoteBuyAmount: 115n,
+			gasLimit: 5_000_000n,
 			interactions: [],
 		});
 		expect(sign).toHaveBeenCalledWith(

@@ -260,6 +260,9 @@ export class SimulationValidator implements ValidateProposal {
 	}
 
 	async validate(proposal: Proposal): Promise<Verdict | null> {
+		// Historical signatures cannot authorize execution against this generation.
+		if (proposal.gasLimit === null)
+			return { kind: "reject", reason: "UnsupportedOrder", simulationRan: false };
 		// Settle all independent reads immediately so early returns cannot leave
 		// unhandled rejections. Simulation can proceed while these reads finish.
 		const collateralReads = Promise.allSettled([
@@ -380,6 +383,7 @@ export class SimulationValidator implements ValidateProposal {
 				sellAmount: proposal.sellAmount,
 				minBuyAmount: proposal.minBuyAmount,
 				quoteBuyAmount: proposal.quoteBuyAmount,
+				gasLimit: proposal.gasLimit,
 				validUntil: proposal.validUntil,
 				nonce: proposal.nonce,
 			},
@@ -712,6 +716,9 @@ export class ProposalValidator implements ValidateProposal {
 	}
 
 	async validate(proposal: Proposal): Promise<Verdict | null> {
+		// Historical signatures cannot authorize execution against this generation.
+		if (proposal.gasLimit === null)
+			return { kind: "reject", reason: "UnsupportedOrder", simulationRan: false };
 		// Escrow first (cheap, cached)
 		const escrowVerdict = await this.escrow.validate(proposal);
 		if (escrowVerdict?.kind !== "accept") {

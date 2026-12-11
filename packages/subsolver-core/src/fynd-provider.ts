@@ -236,6 +236,7 @@ export class FyndProvider implements RouteProvider {
 			expectedBuyAmount:
 				quote.amountOut - quote.feeBreakdown.routerFee - quote.feeBreakdown.clientFee,
 			quoteBuyAmount: quote.feeBreakdown.minAmountReceived,
+			gasLimit: 1_000_000n,
 			minBuyAmount: quote.feeBreakdown.minAmountReceived,
 			interactions: [
 				{

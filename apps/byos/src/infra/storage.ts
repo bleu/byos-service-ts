@@ -312,6 +312,7 @@ function rowToProposal(row: ProposalRow): Proposal {
 		sellAmount: BigInt(row.sellAmount),
 		minBuyAmount: BigInt(row.minBuyAmount),
 		quoteBuyAmount: BigInt(row.quoteBuyAmount),
+		gasLimit: row.gasLimit == null ? null : BigInt(row.gasLimit),
 		sellToken: row.sellToken as Address,
 		buyToken: row.buyToken as Address,
 		interactions,
@@ -383,6 +384,7 @@ export function signedProposalFingerprint(proposal: ProposalInput | Proposal): s
 		sellAmount: proposal.sellAmount.toString(),
 		minBuyAmount: proposal.minBuyAmount.toString(),
 		quoteBuyAmount: proposal.quoteBuyAmount.toString(),
+		gasLimit: proposal.gasLimit?.toString() ?? null,
 		interactions: interactionsToJson(proposal.interactions),
 		interactionsHash: proposal.interactionsHash.toLowerCase(),
 		validUntil: proposal.validUntil.toString(),
@@ -435,6 +437,7 @@ export async function writeToLog(
 			sellAmount: proposal.sellAmount.toString(),
 			minBuyAmount: proposal.minBuyAmount.toString(),
 			quoteBuyAmount: proposal.quoteBuyAmount.toString(),
+			gasLimit: proposal.gasLimit?.toString() ?? null,
 			sellToken: proposal.sellToken.toLowerCase(),
 			buyToken: proposal.buyToken.toLowerCase(),
 			interactions: proposal.interactions.map((i) => ({
@@ -482,6 +485,7 @@ export async function insertAsSubmitted(
 		sellAmount: candidate.sellAmount.toString(),
 		minBuyAmount: candidate.minBuyAmount.toString(),
 		quoteBuyAmount: candidate.quoteBuyAmount.toString(),
+		gasLimit: candidate.gasLimit?.toString() ?? null,
 		sellToken: candidate.sellToken.toLowerCase(),
 		buyToken: candidate.buyToken.toLowerCase(),
 		interactions: candidate.interactions.map((i) => ({

@@ -83,6 +83,7 @@ async function scenario(index: number, timing: (step: string) => void, buyAmount
 		sellAmount: SELL_AMOUNT,
 		minBuyAmount,
 		quoteBuyAmount,
+		gasLimit: 1_000_000n,
 		interactions: buildSellInteractions(CONTRACTS.usdc, CONTRACTS.weth, SELL_AMOUNT, minBuyAmount),
 	};
 }

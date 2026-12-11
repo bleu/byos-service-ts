@@ -320,6 +320,7 @@ export function createSolveRoute(config: SolveConfig) {
 					sellToken: order.sellToken,
 					buyToken: order.buyToken,
 					quoteBuyAmount: bestCandidate.quoteBuyAmount.toString(),
+					gasLimit: bestCandidate.gasLimit.toString(),
 				},
 				"solution included",
 			);
@@ -357,6 +358,7 @@ export function createSolveRoute(config: SolveConfig) {
 								sellAmount: candidate.sellAmount,
 								minBuyAmount: candidate.minBuyAmount,
 								quoteBuyAmount: candidate.quoteBuyAmount,
+								gasLimit: candidate.gasLimit,
 								interactions: candidate.interactions,
 								interactionsHash: candidate.interactionsHash,
 								validUntil: candidate.validUntil,
@@ -420,6 +422,7 @@ function buildSolution(
 			sellAmount: candidate.sellAmount,
 			minBuyAmount: candidate.minBuyAmount,
 			quoteBuyAmount: candidate.quoteBuyAmount,
+			gasLimit: candidate.gasLimit,
 			validUntil: candidate.validUntil,
 			nonce: candidate.nonce,
 		},

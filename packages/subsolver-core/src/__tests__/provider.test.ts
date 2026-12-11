@@ -173,6 +173,7 @@ describe("simulation shortlist", () => {
 		const routes = [1n, 5n, 2n, 4n, 3n].map((output) => ({
 			expectedBuyAmount: output,
 			quoteBuyAmount: 100n - output,
+			gasLimit: 1_000_000n,
 			minBuyAmount: 100n - output,
 			interactions: [],
 		}));

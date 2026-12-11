@@ -1,4 +1,9 @@
-import { EscrowAbi, TrampolineAbi, TrampolineFactoryAbi } from "@byos/common";
+import {
+	EscrowAbi,
+	LegacyTrampolineExecutedAbi,
+	TrampolineAbi,
+	TrampolineFactoryAbi,
+} from "@byos/common";
 import {
 	type Address,
 	createPublicClient,
@@ -29,6 +34,7 @@ const EXPECTED = {
 	orderUidHash: ORDER_UID_HASH,
 	minBuyAmount: 990n,
 	quoteBuyAmount: 1_000n,
+	gasLimit: 1_000_000n,
 };
 
 interface RpcLog {
@@ -51,8 +57,13 @@ function executedLog(
 			args: { _orderUidHash: terms.orderUidHash ?? ORDER_UID_HASH },
 		}) as Hex[],
 		data: encodeAbiParameters(
-			[{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }],
-			[delta, terms.floor ?? EXPECTED.minBuyAmount, terms.ceiling ?? EXPECTED.quoteBuyAmount],
+			[{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" }],
+			[
+				delta,
+				terms.floor ?? EXPECTED.minBuyAmount,
+				terms.ceiling ?? EXPECTED.quoteBuyAmount,
+				100_000n,
+			],
 		),
 	};
 }
@@ -235,6 +246,38 @@ describe("EscrowOperator", () => {
 });
 
 describe("EscrowOperator.readExecutedDelta", () => {
+	it("reads an old generation receipt using the stored trampoline and original ABI", async () => {
+		const oldTrampoline = ROUTE_CONTRACT;
+		const oldLog: RpcLog = {
+			address: oldTrampoline,
+			topics: encodeEventTopics({
+				abi: LegacyTrampolineExecutedAbi,
+				eventName: "Executed",
+				args: { _orderUidHash: ORDER_UID_HASH },
+			}) as Hex[],
+			data: encodeAbiParameters(
+				[{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }],
+				[995n, EXPECTED.minBuyAmount, EXPECTED.quoteBuyAmount],
+			),
+		};
+		const operator = operatorAt(fakeNode({ settlementLogs: [oldLog] }).transport);
+		expect(
+			await operator.readExecutedDelta(SETTLEMENT_TX, {
+				...EXPECTED,
+				gasLimit: null,
+				trampoline: oldTrampoline,
+			}),
+		).toBe(995n);
+	});
+	it("reads new generation delivery with execute-body gas telemetry", async () => {
+		const operator = operatorAt(
+			fakeNode({ settlementLogs: [executedLog(TRAMPOLINE, 995n)] }).transport,
+		);
+		await expect(
+			operator.readExecutedDelta(SETTLEMENT_TX, { ...EXPECTED, gasLimit: 2_000_000n }),
+		).resolves.toBe(995n);
+	});
+
 	const read = (opts: Parameters<typeof fakeNode>[0]) =>
 		operatorAt(fakeNode(opts).transport).readExecutedDelta(SETTLEMENT_TX, EXPECTED);
 

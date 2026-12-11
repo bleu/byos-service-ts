@@ -48,6 +48,7 @@ function sampleCandidate(overrides?: Partial<Candidate>): Candidate {
 		sellAmount: 1_000_000n,
 		minBuyAmount: 990_000n,
 		quoteBuyAmount: 990_000n,
+		gasLimit: 1_000_000n,
 		sellToken: SELL_TOKEN,
 		buyToken: BUY_TOKEN,
 		interactions: [
@@ -79,6 +80,7 @@ function sampleProposalInput(overrides?: Partial<store.ProposalInput>): store.Pr
 		sellAmount: 1_000_000n,
 		minBuyAmount: 990_000n,
 		quoteBuyAmount: 990_000n,
+		gasLimit: 1_000_000n,
 		sellToken: SELL_TOKEN,
 		buyToken: BUY_TOKEN,
 		interactions: [],
@@ -105,6 +107,26 @@ function sampleProposalInput(overrides?: Partial<store.ProposalInput>): store.Pr
 }
 
 describe("insertAsSubmitted and get", () => {
+	it("keeps the signed uint256 budget in live and archived rows and preserves legacy null", async () => {
+		const candidate = sampleCandidate({ gasLimit: 2n ** 256n - 1n });
+		await store.insertAsSubmitted(ctx.db, candidate, "1000000000000000000", SOLUTION_PRICES);
+		expect((await store.get(ctx.db, candidate.id))?.gasLimit).toBe(candidate.gasLimit);
+		const [logged] = await ctx.db
+			.select()
+			.from(proposalsLog)
+			.where(eq(proposalsLog.id, candidate.id));
+		expect(logged?.gasLimit).toBe(candidate.gasLimit.toString());
+		const legacyId = nextId();
+		await store.writeToLog(
+			ctx.db,
+			legacyId,
+			sampleProposalInput({ gasLimit: null }),
+			"rejected",
+			"InsufficientEscrow",
+			null,
+		);
+		expect((await store.getIncludingLog(ctx.db, legacyId))?.gasLimit).toBeNull();
+	});
 	it("inserts a candidate as submitted and retrieves it", async () => {
 		const candidate = sampleCandidate();
 		await store.insertAsSubmitted(ctx.db, candidate, "1000000000000000000", SOLUTION_PRICES);

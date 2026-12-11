@@ -36,6 +36,7 @@ function sampleCandidate(overrides?: Partial<Candidate>): Candidate {
 		sellAmount: 1_000_000n,
 		minBuyAmount: 950_000n,
 		quoteBuyAmount: 1_000_000n,
+		gasLimit: 1_000_000n,
 		sellToken: SELL_TOKEN as Address,
 		buyToken: BUY_TOKEN as Address,
 		interactions: [],
@@ -133,6 +134,7 @@ describe("/solve clearing price uses effectiveBuyAmount", () => {
 				sellAmount: BigInt(nativeBuyAuctionOrder.fullSellAmount),
 				minBuyAmount: 2_000_000_000_000_000n,
 				quoteBuyAmount: 2_000_000_000_000_000n,
+				gasLimit: 1_000_000n,
 			}),
 		);
 		const json = await postSolve(createSolveApp(candidateStore), {
@@ -180,6 +182,7 @@ describe("/solve clearing price uses effectiveBuyAmount", () => {
 		const candidateStore = new CandidateStore();
 		const candidate = sampleCandidate({
 			quoteBuyAmount,
+			gasLimit: 1_000_000n,
 			simulationBuyAmount,
 			orderUid: `0x${"cd".repeat(56)}`,
 		});
@@ -203,6 +206,7 @@ describe("/solve clearing price uses effectiveBuyAmount", () => {
 		const candidateStore = new CandidateStore();
 		const candidate = sampleCandidate({
 			quoteBuyAmount,
+			gasLimit: 1_000_000n,
 			simulationBuyAmount: null,
 			orderUid,
 		});

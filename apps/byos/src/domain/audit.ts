@@ -102,6 +102,7 @@ export function auditPayload(kind: AuditKind): Record<string, unknown> {
 				sellAmount: kind.proposal.sellAmount.toString(),
 				minBuyAmount: kind.proposal.minBuyAmount.toString(),
 				quoteBuyAmount: kind.proposal.quoteBuyAmount.toString(),
+				gasLimit: kind.proposal.gasLimit?.toString() ?? null,
 				interactions: kind.proposal.interactions.map((i) => ({
 					target: i.target,
 					value: i.value.toString(),

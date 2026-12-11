@@ -74,3 +74,10 @@ a slow sibling build delaying a ready route. A process-wide limit, using
 `BINANCE_QUOTE_CONCURRENCY`, bounds build-to-submission pipelines across cycles.
 Fynd retains its existing alternative selection. Simulation concurrency is
 configured independently to tune RPC capacity without changing quote concurrency.
+
+## Signed gas-budget revision
+
+Use a 5,000,000-gas provisional signed budget for discovery simulation. Read the
+matching event's execute-body usage, then sign the final bid with measured usage
+plus 10% (rounded up), using `ceil(gasUsed * 110 / 100)`. The BYOS service independently simulates that
+final signed proposal before admitting it. Keep the provider route unchanged.

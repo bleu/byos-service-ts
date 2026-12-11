@@ -32,6 +32,7 @@ describe("early rejection payload retention", () => {
 				sellAmount: "1000000",
 				minBuyAmount: "990000",
 				quoteBuyAmount: "990000",
+				gasLimit: "1000000",
 				auctionId: 1,
 			});
 			expect(row?.signature).toHaveLength(132);
