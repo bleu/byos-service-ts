@@ -323,6 +323,7 @@ function rowToProposal(row: ProposalRow): Proposal {
 		status: row.status as Status,
 		rejectionReason: row.rejectionReason ?? null,
 		gasUsed: row.gasUsed != null ? BigInt(row.gasUsed) : null,
+		estimatedGas: row.estimatedGas != null ? BigInt(row.estimatedGas) : null,
 		trampoline: (row.trampoline as Address) ?? null,
 		settlementTxHash: (row.settlementTxHash as Hex) ?? null,
 		penaltyTxHash: (row.penaltyTxHash as Hex) ?? null,
@@ -452,6 +453,7 @@ export async function writeToLog(
 			status,
 			rejectionReason,
 			gasUsed: proposal.gasUsed != null ? Number(proposal.gasUsed) : null,
+			estimatedGas: proposal.estimatedGas?.toString() ?? null,
 			trampoline: proposal.trampoline?.toLowerCase() ?? null,
 			settlementTxHash: null,
 			penaltyTxHash: null,
@@ -501,6 +503,7 @@ export async function insertAsSubmitted(
 		status: "submitted",
 		rejectionReason: null,
 		gasUsed: Number(candidate.gasUsed),
+		estimatedGas: candidate.estimatedGas.toString(),
 		trampoline: candidate.trampoline.toLowerCase(),
 		simulationBuyAmount: candidate.simulationBuyAmount?.toString() ?? null,
 		sellTokenRefPrice: solutionPrices.sellTokenRefPrice,
@@ -908,7 +911,12 @@ export async function fetchInflightDataBySubSolver(
 	db: Db,
 	subSolver: Address,
 ): Promise<{
-	proposals: { id: number; gasUsed: bigint | null; sellAmountNative: bigint | null }[];
+	proposals: {
+		id: number;
+		gasUsed: bigint | null;
+		estimatedGas: bigint | null;
+		sellAmountNative: bigint | null;
+	}[];
 	bufferBalance: bigint;
 }> {
 	const [proposalRows, bufferRows] = await Promise.all([
@@ -916,6 +924,7 @@ export async function fetchInflightDataBySubSolver(
 			.select({
 				id: proposals.id,
 				gasUsed: proposals.gasUsed,
+				estimatedGas: proposals.estimatedGas,
 				sellAmount: proposals.sellAmount,
 				sellTokenRefPrice: proposals.validationSellTokenRefPrice,
 			})
@@ -939,7 +948,12 @@ export async function fetchInflightDataBySubSolver(
 		if (r.sellTokenRefPrice != null && r.sellTokenRefPrice !== "0") {
 			sellAmountNative = nativeSellValue(BigInt(r.sellAmount), BigInt(r.sellTokenRefPrice));
 		}
-		return { id: r.id, gasUsed, sellAmountNative };
+		return {
+			id: r.id,
+			gasUsed,
+			estimatedGas: r.estimatedGas != null ? BigInt(r.estimatedGas) : null,
+			sellAmountNative,
+		};
 	});
 
 	return { proposals: proposalData, bufferBalance };

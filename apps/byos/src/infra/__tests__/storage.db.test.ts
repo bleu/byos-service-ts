@@ -3,7 +3,7 @@ import type { Address, Hex } from "viem";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { TestContext } from "../../../test/setup.js";
 import { createTestDb } from "../../../test/setup.js";
-import { proposalsLog } from "../../db/schema.js";
+import { proposals, proposalsLog } from "../../db/schema.js";
 import type { Candidate } from "../candidate-store.js";
 import * as store from "../storage.js";
 
@@ -64,6 +64,7 @@ function sampleCandidate(overrides?: Partial<Candidate>): Candidate {
 		signature: `0x${"ee".repeat(65)}` as Hex,
 		auctionId: 1,
 		gasUsed: 150_000n,
+		estimatedGas: 150_000n,
 		trampoline: TRAMPOLINE,
 		simulationBuyAmount: null,
 		sellTokenRefPrice: "1000000000000000000",
@@ -91,6 +92,7 @@ function sampleProposalInput(overrides?: Partial<store.ProposalInput>): store.Pr
 		status: "submitted",
 		rejectionReason: null,
 		gasUsed: null,
+		estimatedGas: null,
 		trampoline: null,
 		settlementTxHash: null,
 		penaltyTxHash: null,
@@ -576,5 +578,50 @@ describe("log redaction", () => {
 		const row = await logRow(id);
 		expect(row?.interactions).toEqual([]);
 		expect(row?.simulationFailureParams).toBeNull();
+	});
+});
+
+describe("estimated gas history", () => {
+	it("preserves exact uint256-derived estimates through insert, update and live-row removal", async () => {
+		const candidate = sampleCandidate({ gasUsed: 200_000n, estimatedGas: 2n ** 256n + 100_000n });
+		await store.insertAsSubmitted(ctx.db, candidate, "1000000000000000000", SOLUTION_PRICES);
+		expect(await store.get(ctx.db, candidate.id)).toMatchObject({
+			gasUsed: 200_000n,
+			estimatedGas: candidate.estimatedGas,
+		});
+		const updated = candidate.estimatedGas + 1n;
+		await ctx.db
+			.update(proposals)
+			.set({ estimatedGas: updated.toString() })
+			.where(eq(proposals.id, candidate.id));
+		const [logged] = await ctx.db
+			.select()
+			.from(proposalsLog)
+			.where(eq(proposalsLog.id, candidate.id));
+		expect(logged).toMatchObject({ gasUsed: 200_000, estimatedGas: updated.toString() });
+		await ctx.db.delete(proposals).where(eq(proposals.id, candidate.id));
+		expect(await store.getIncludingLog(ctx.db, candidate.id)).toMatchObject({
+			gasUsed: 200_000n,
+			estimatedGas: updated,
+		});
+	});
+	it("keeps legacy estimates null and exposes new estimates to sibling collateral checks", async () => {
+		const candidate = sampleCandidate({ estimatedGas: 1_100_000n });
+		await store.insertAsSubmitted(ctx.db, candidate, "1000000000000000000", SOLUTION_PRICES);
+		const snapshot = await store.fetchInflightDataBySubSolver(ctx.db, candidate.subSolver);
+		expect(snapshot.proposals.find((p) => p.id === candidate.id)).toMatchObject({
+			gasUsed: 150_000n,
+			estimatedGas: 1_100_000n,
+		});
+		const id = nextId();
+		await store.writeToLog(
+			ctx.db,
+			id,
+			sampleProposalInput({ estimatedGas: null }),
+			"rejected",
+			"InsufficientEscrow",
+			null,
+		);
+		expect((await store.getIncludingLog(ctx.db, id))?.estimatedGas).toBeNull();
 	});
 });

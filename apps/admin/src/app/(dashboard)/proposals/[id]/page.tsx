@@ -120,6 +120,12 @@ export default async function ProposalDetailPage({
           <Field label="Signed execute gas limit">
             <span className="font-mono text-[12px] text-muted">{proposal.gasLimit ?? "Legacy proposal"}</span>
           </Field>
+          <Field label="Simulation gas (raw)">
+            <span className="font-mono text-[12px] text-muted">{proposal.gasUsed ?? "Unavailable"}</span>
+          </Field>
+          <Field label="Estimated gas (before 30,000 buffer)">
+            <span className="font-mono text-[12px] text-muted">{proposal.estimatedGas ?? "Unavailable"}</span>
+          </Field>
           <Field label="Created">
             <span className="font-mono text-[12px] text-muted">{isoZ(proposal.createdAt)}</span>
           </Field>

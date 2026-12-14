@@ -57,6 +57,7 @@ function matchingProposal(overrides?: Partial<Proposal>): Proposal {
 		status: "submitted",
 		rejectionReason: null,
 		gasUsed: null,
+		estimatedGas: null,
 		trampoline: null,
 		settlementTxHash: null,
 		penaltyTxHash: null,

@@ -102,6 +102,7 @@ async function seedSimulatedProposal(
 		sellToken: SELL_TOKEN as Address,
 		buyToken: BUY_TOKEN as Address,
 		gasUsed: 150_000n,
+		estimatedGas: 150_000n,
 		trampoline: "0x0000000000000000000000000000000000001234" as Address,
 		simulationBuyAmount: buyAmount,
 		status: "submitted",
@@ -128,7 +129,12 @@ describe("/solve", () => {
 						throw new Error("expected simulation");
 					return {
 						kind: "accept",
-						simulation: { ...verdict.simulation, simulationParams: params },
+						simulation: {
+							...verdict.simulation,
+							gasUsed: 200_000n,
+							estimatedGas: 1_100_000n,
+							simulationParams: params,
+						},
 					};
 				},
 			},
@@ -182,6 +188,8 @@ describe("/solve", () => {
 				orderUid: uid,
 				status: "settleFailed",
 				settlementTxHash: txHash,
+				gasUsed: "200000",
+				estimatedGas: "1100000",
 				simulationFailureParams: params,
 			});
 		} finally {
@@ -316,6 +324,7 @@ describe("same-sub-solver alternatives", () => {
 						simulation: {
 							...verdict.simulation,
 							gasUsed: proposal.nonce === 7000n ? 100_000n : 200_000n,
+							estimatedGas: proposal.nonce === 7000n ? 100_000n : 200_000n,
 							simulationBuyAmount: proposal.nonce === 7000n ? 11n * 10n ** 17n : 2n * 10n ** 18n,
 						},
 					};

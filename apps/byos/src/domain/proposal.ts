@@ -26,6 +26,8 @@ export interface Proposal {
 	status: ProposalStatus;
 	rejectionReason: string | null;
 	gasUsed: bigint | null;
+	/** Settlement gas priced using the signed execute-body allowance, before the buffer. */
+	estimatedGas: bigint | null;
 	trampoline: Address | null;
 	settlementTxHash: Hex | null;
 	penaltyTxHash: Hex | null;

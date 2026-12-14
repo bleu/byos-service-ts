@@ -200,6 +200,7 @@ export const getProposalResponseSchema = z
 		minBuyAmount: z.string(),
 		quoteBuyAmount: z.string(),
 		gasLimit: z.string().nullable(),
+		estimatedGas: z.string().nullable().optional(),
 		validUntil: z.string(),
 		status: statusSchema,
 		rejectionReason: z.string().optional(),

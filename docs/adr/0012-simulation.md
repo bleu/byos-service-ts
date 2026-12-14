@@ -123,9 +123,14 @@ For wrapped-native buys, local simulation tests the native-token candidate again
 
 The local `settle()` encoder also appends the wrapped-native withdrawal after the trampoline interactions and before payout. This mirrors the driver's default native-token management, which BYOS's standalone simulation bypasses. The `/solve` response leaves unwrap insertion to the driver; inserting it there as well could withdraw twice.
 
-### Gas in scoring: simulated gas + 30k buffer
+### Gas in scoring: signed allowance plus estimated overhead
 
-Gas comes from `call.gasUsed` in the `eth_simulateV1` response. The 30k buffer is unchanged: the full-settle estimate already covers intrinsic gas and the entire settlement path, so it only absorbs warm/cold storage differences and driver batching variance. Proposals without `gas_used` (not yet simulated) are skipped by `/solve`.
+Preserve the raw full-transaction simulation for diagnostics. Price the signed
+execution headroom in addition to that result, rather than leaving BYOS exposed
+to successful routes using much more gas than simulated. Keep the 30k buffer once
+for outside-body variance. See ADR-0028 and the normative signed execution gas
+budget section. Preserve expected simulation refunds; the transaction-minus-body
+residual is accounting rather than a literal gross measurement.
 
 ### Trampoline resolution
 
@@ -211,8 +216,8 @@ original diagnostic. Historical null rows are not reconstructed automatically.
 
 ### Signed execute-body gas budget
 
-Keep the full-settlement gas result for scoring, gas cuts and collateral. The
-signed `gasLimit` is an execute-body success ceiling, not a replacement gas
-estimate. `Executed.gasUsed` reports the pre-refund execute-body measurement for
-sub-solver budget estimation with 10% headroom; it does not replace the financial
-full-settlement measurement. See ADR-0028.
+Keep raw full-settlement gas separate from the signed-allowance pricing estimate.
+The Executed event provides an authenticated pre-refund execute-body measurement;
+use the same matched event for delivery and gas to avoid inconsistent evidence.
+Scoring, gas cuts and new-proposal collateral price the signed headroom. Receipt
+costs still use actual on-chain measurements. See ADR-0028.

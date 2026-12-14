@@ -204,7 +204,7 @@ paths:
       summary: Get one of the caller's proposals.
       description: |
         Returns the full proposal: amounts, tokens, interactions, status, and
-        all post-validation fields (`gasUsed`, `trampoline`,
+        all post-validation fields (`gasUsed`, `estimatedGas`, `trampoline`,
         `simulationFailureParams`, `settlementTxHash`, etc.).
 
         Archived proposals rejected before simulation retain their metadata,
@@ -835,6 +835,16 @@ components:
             proposal has been simulated (status `candidate` or later).
           allOf:
             - $ref: "#/components/schemas/U256"
+        estimatedGas:
+          description: |
+            Raw simulated transaction gas plus signed gasLimit minus simulated
+            Executed.gasUsed. Used for pricing and collateral with an additional
+            30000 gas buffer. Preserves expected simulation refunds. Null for
+            historical proposals or proposals not yet simulated.
+          type: string
+          nullable: true
+          pattern: "^[0-9]+$"
+          example: "1100000"
         trampoline:
           description: |
             The Trampoline contract address used in the simulation. Present
@@ -968,6 +978,16 @@ components:
             the proposal has been simulated.
           allOf:
             - $ref: "#/components/schemas/U256"
+        estimatedGas:
+          description: |
+            Raw simulated transaction gas plus signed gasLimit minus simulated
+            Executed.gasUsed. Used for pricing and collateral with an additional
+            30000 gas buffer. Preserves expected simulation refunds. Null for
+            historical proposals or proposals not yet simulated.
+          type: string
+          nullable: true
+          pattern: "^[0-9]+$"
+          example: "1100000"
         trampoline:
           description: |
             The Trampoline contract address used in the simulation. Only

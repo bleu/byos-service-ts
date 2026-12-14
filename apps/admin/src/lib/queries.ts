@@ -261,6 +261,8 @@ export interface ProposalDetail {
 		sellAmount: string;
 		minBuyAmount: string;
 		gasLimit: string | null;
+		gasUsed: number | null;
+		estimatedGas: string | null;
 		penaltyTxHash: string | null;
 		simulationFailureParams: unknown | null;
 	};
@@ -282,6 +284,8 @@ export async function getProposalDetail(db: Db, id: number): Promise<ProposalDet
 			sellAmount: proposalsLog.sellAmount,
 			minBuyAmount: proposalsLog.minBuyAmount,
 			gasLimit: proposalsLog.gasLimit,
+			gasUsed: proposalsLog.gasUsed,
+			estimatedGas: proposalsLog.estimatedGas,
 			settlementTxHash: proposalsLog.settlementTxHash,
 			penaltyTxHash: proposalsLog.penaltyTxHash,
 			simulationFailureParams: proposalsLog.simulationFailureParams,

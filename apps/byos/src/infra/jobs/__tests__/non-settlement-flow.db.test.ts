@@ -57,6 +57,7 @@ async function bid(): Promise<number> {
 		nonce: BigInt(id),
 		signature: "0xab",
 		gasUsed: 100n,
+		estimatedGas: 100n,
 		trampoline: subSolver,
 		simulationBuyAmount: null,
 		sellTokenRefPrice: "1000000000000000000",

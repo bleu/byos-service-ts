@@ -64,6 +64,7 @@ function sampleCandidate(overrides?: Partial<Candidate>): Candidate {
 		signature: `0x${"ee".repeat(65)}` as Hex,
 		auctionId: 1,
 		gasUsed: 100_000n,
+		estimatedGas: 100_000n,
 		trampoline: TRAMPOLINE,
 		simulationBuyAmount: null,
 		sellTokenRefPrice: ETHER.toString(),

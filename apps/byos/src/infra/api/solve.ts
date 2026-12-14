@@ -237,7 +237,7 @@ export function createSolveRoute(config: SolveConfig) {
 					if (exceeds) continue;
 				}
 
-				const gasCost = effectiveGas(candidate.gasUsed) * auctionGasPrice;
+				const gasCost = effectiveGas(candidate.estimatedGas) * auctionGasPrice;
 				const effectiveBuy =
 					candidate.simulationBuyAmount != null &&
 					candidate.simulationBuyAmount < candidate.quoteBuyAmount
@@ -367,6 +367,7 @@ export function createSolveRoute(config: SolveConfig) {
 								status: "rejected",
 								rejectionReason: reason,
 								gasUsed: candidate.gasUsed,
+								estimatedGas: candidate.estimatedGas,
 								trampoline: candidate.trampoline,
 								settlementTxHash: null,
 								penaltyTxHash: null,
@@ -479,6 +480,7 @@ function buildSolution(
 		pre_interactions: order.preInteractions.map(toSolutionInteraction),
 		interactions,
 		post_interactions: order.postInteractions.map(toSolutionInteraction),
+		// Driver quote gas stays simulation-based; bid pricing uses the signed allowance.
 		gas: Number(effectiveGas(gasUsed)),
 	};
 }
