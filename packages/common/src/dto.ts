@@ -116,6 +116,7 @@ export const RejectionReason = {
 	InsufficientEscrow: "InsufficientEscrow",
 	ExposureCapExceeded: "ExposureCapExceeded",
 	UnsupportedOrder: "UnsupportedOrder",
+	TokenNotAllowed: "TokenNotAllowed",
 	/** The order sells and buys the same asset, including native/wrapped native. */
 	NoSameAssetOrders: "NoSameAssetOrders",
 	AmountMismatch: "AmountMismatch",
@@ -155,6 +156,7 @@ export const rejectionReasonSchema = z.enum([
 	RejectionReason.InsufficientEscrow,
 	RejectionReason.ExposureCapExceeded,
 	RejectionReason.UnsupportedOrder,
+	RejectionReason.TokenNotAllowed,
 	RejectionReason.NoSameAssetOrders,
 	RejectionReason.AmountMismatch,
 	RejectionReason.TokenMismatch,

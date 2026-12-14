@@ -212,3 +212,18 @@ describe("rate limit config", () => {
 		expect(config.BALANCE_ACTIVE_SET_MAX).toBe(10_000);
 	});
 });
+
+describe("token-list refresh configuration", () => {
+	it("defaults to hourly refresh and accepts an override", () => {
+		expect(parseConfig(base).TOKEN_LIST_REFRESH_INTERVAL_SECS).toBe(3600);
+		expect(
+			parseConfig({ ...base, TOKEN_LIST_REFRESH_INTERVAL_SECS: "600" })
+				.TOKEN_LIST_REFRESH_INTERVAL_SECS,
+		).toBe(600);
+	});
+	it.each(["0", "-1", "1.5", "NaN"])("rejects invalid interval %s", (value) => {
+		expect(() => parseConfig({ ...base, TOKEN_LIST_REFRESH_INTERVAL_SECS: value })).toThrow(
+			"TOKEN_LIST_REFRESH_INTERVAL_SECS",
+		);
+	});
+});

@@ -14,6 +14,7 @@ import type { Address } from "viem";
 import _openapiYaml from "../../../openapi.yml";
 import type { Db } from "../../db/index.js";
 import type { AuditEvent } from "../../domain/audit.js";
+import { orderTokensAllowed, type TokenAllowlist } from "../../domain/token-allowlist.js";
 import {
 	simulationRejectionReason,
 	type ValidateProposal,
@@ -48,6 +49,7 @@ export interface RoutesConfig {
 	onAuditEvent: (event: AuditEvent) => void;
 	validator: ValidateProposal;
 	candidateStore: CandidateStore;
+	tokenAllowlist?: TokenAllowlist;
 	signerLimit: SignerLimitConfig;
 	/** If set, only sub-solvers in this set (lowercase) are admitted. */
 	subsolverWhitelist?: Set<string> | null;
@@ -286,7 +288,10 @@ export function createPublicRoutes(config: RoutesConfig) {
 		// A null verdict can mean unavailable auction state or a validation dependency failure.
 		let verdict: Verdict | null;
 		try {
-			verdict = await config.validator.validate(proposalForValidation);
+			verdict =
+				config.tokenAllowlist && !orderTokensAllowed(config.tokenAllowlist, proposalForValidation)
+					? { kind: "reject", reason: "TokenNotAllowed", simulationRan: false }
+					: await config.validator.validate(proposalForValidation);
 		} catch (err) {
 			logValidationUnavailable(log, proposalForValidation, "validation-exception", err);
 			verdict = null;

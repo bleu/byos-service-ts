@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import type { Address, Hex } from "viem";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDb, type TestContext } from "../../../../test/setup.js";
+import type { TokenAllowlist } from "../../../domain/token-allowlist.js";
 import { nativeBuyAuctionOrder } from "../../blockchain/__tests__/fixtures/native-buy-order.js";
 import { type Candidate, CandidateStore } from "../../candidate-store.js";
 import * as store from "../../storage.js";
@@ -89,13 +90,14 @@ function buildAuction(orderUid = ORDER_UID) {
 	};
 }
 
-function createSolveApp(candidateStore: CandidateStore) {
+function createSolveApp(candidateStore: CandidateStore, tokenAllowlist?: TokenAllowlist) {
 	return new Hono().route(
 		"/",
 		createSolveRoute({
 			chainId: 1,
 			db: ctx.db,
 			candidateStore,
+			tokenAllowlist,
 			validator: {
 				validate: async () => null,
 				beginAuction: () => {},
@@ -247,3 +249,21 @@ it.each([false, true])(
 		expect(json.solutions).toEqual([]);
 	},
 );
+
+it("excludes a cached candidate removed from the allowlist before selection", async () => {
+	const allowed = new Set([SELL_TOKEN.toLowerCase(), BUY_TOKEN.toLowerCase()]);
+	const tokenAllowlist = { allows: (address: string) => allowed.has(address.toLowerCase()) };
+	const candidates = new CandidateStore();
+	const candidate = sampleCandidate({ orderUid: `0x${"ef".repeat(56)}` });
+	candidates.add(candidate);
+	const app = createSolveApp(candidates, tokenAllowlist);
+	allowed.delete(BUY_TOKEN.toLowerCase());
+	const result = await postSolve(app, buildAuction(candidate.orderUid));
+	expect(result.solutions).toEqual([]);
+	expect(await store.get(ctx.db, candidate.id)).toBeNull();
+	expect(await store.getIncludingLog(ctx.db, candidate.id)).toMatchObject({
+		status: "rejected",
+		rejectionReason: "TokenNotAllowed",
+	});
+	expect(candidates.getAll()).toHaveLength(0);
+});

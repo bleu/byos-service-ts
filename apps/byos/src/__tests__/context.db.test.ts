@@ -11,6 +11,7 @@
  * Tier: DB — needs Postgres + Redis (`docker compose up -d postgres redis`).
  */
 
+import { randomUUID } from "node:crypto";
 import * as http from "node:http";
 import pino from "pino";
 import type { Address } from "viem";
@@ -91,6 +92,7 @@ const TEST_OPERATOR_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae7
 // ---------------------------------------------------------------------------
 
 describe("buildContext", () => {
+	const tokenPrefix = `byos:test:token-lists:${randomUUID()}`;
 	let dbCtx: TestContext;
 	let rpcStub: { url: string; close: () => Promise<void> };
 	let ctx: Awaited<ReturnType<typeof buildContext>>;
@@ -110,14 +112,20 @@ describe("buildContext", () => {
 			OPERATOR_PRIVATE_KEY: TEST_OPERATOR_KEY,
 		});
 
-		ctx = await buildContext(config, logger);
+		ctx = await buildContext(config, logger, {
+			prefix: tokenPrefix,
+			download: async () => ({
+				revision: "a".repeat(40),
+				addresses: [FAKE_SETTLEMENT.toLowerCase()],
+				sourceFiles: ["src/public/CowSwap.json"],
+			}),
+		});
 	});
 
 	afterAll(async () => {
-		await ctx.queues.retention.close();
-		await ctx.queues.penalty.close();
-		await ctx.queues.audit.close();
-		await ctx.queues.balanceRefresh.close();
+		await ctx.tokenList.close();
+		for (const key of await ctx.redis.keys(`${tokenPrefix}:*`)) await ctx.redis.del(key);
+		await Promise.all(Object.values(ctx.queues).map((queue) => queue.close()));
 		ctx.redis.disconnect();
 		ctx.requestRedis.disconnect();
 		await ctx.dbClient.end();
@@ -132,6 +140,11 @@ describe("buildContext", () => {
 	});
 
 	// Deleting `balanceRefresh = { store: balanceStore, ... }` would leave it null.
+	it("loads the token allowlist before returning the runtime context", () => {
+		expect(ctx.tokenList.allows(FAKE_SETTLEMENT)).toBe(true);
+		expect(ctx.tokenList.allows(FAKE_ESCROW)).toBe(false);
+	});
+
 	it("balanceRefresh is wired", () => {
 		expect(ctx.balanceRefresh).not.toBeNull();
 	});
@@ -162,6 +175,7 @@ describe("buildContext", () => {
 describe("buildContext — MIN_COLLATERAL override", () => {
 	// Verifies that the custom floor reaches balanceRefresh.floorWei (the
 	// request-path escrow floor gate) when RPC is active.
+	const tokenPrefix = `byos:test:token-lists:${randomUUID()}`;
 	let dbCtx: TestContext;
 	let rpcStub: { url: string; close: () => Promise<void> };
 	let ctx: Awaited<ReturnType<typeof buildContext>>;
@@ -182,14 +196,20 @@ describe("buildContext — MIN_COLLATERAL override", () => {
 			MIN_COLLATERAL: "999000000000000000", // 0.999 ETH — distinct from any chain default
 		});
 
-		ctx = await buildContext(config, logger);
+		ctx = await buildContext(config, logger, {
+			prefix: tokenPrefix,
+			download: async () => ({
+				revision: "a".repeat(40),
+				addresses: [FAKE_SETTLEMENT.toLowerCase()],
+				sourceFiles: ["src/public/CowSwap.json"],
+			}),
+		});
 	});
 
 	afterAll(async () => {
-		await ctx.queues.retention.close();
-		await ctx.queues.penalty.close();
-		await ctx.queues.audit.close();
-		await ctx.queues.balanceRefresh.close();
+		await ctx.tokenList.close();
+		for (const key of await ctx.redis.keys(`${tokenPrefix}:*`)) await ctx.redis.del(key);
+		await Promise.all(Object.values(ctx.queues).map((queue) => queue.close()));
 		ctx.redis.disconnect();
 		ctx.requestRedis.disconnect();
 		await ctx.dbClient.end();

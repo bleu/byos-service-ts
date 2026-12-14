@@ -63,7 +63,7 @@ EXPOSE 9585 9586
 
 # Health check baked into the image so it applies regardless of orchestrator
 # (bare docker run, Kubernetes, ECS — not just the compose file).
-HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=3 \
+HEALTHCHECK --interval=10s --timeout=3s --start-period=150s --retries=3 \
   CMD wget -qO- http://localhost:9585/healthz || exit 1
 
 CMD ["node", "apps/byos/dist/index.js"]

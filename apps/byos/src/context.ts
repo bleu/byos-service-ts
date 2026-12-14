@@ -34,6 +34,11 @@ import {
 } from "./infra/jobs/index.js";
 import { createRedisRateLimiter } from "./infra/rate-limit.js";
 import * as store from "./infra/storage.js";
+import {
+	createTokenListService,
+	type TokenListOptions,
+	type TokenListService,
+} from "./infra/token-lists/service.js";
 
 export interface AppContext {
 	db: Db;
@@ -53,6 +58,7 @@ export interface AppContext {
 	/** Shared viem public client for RPC reads. */
 	publicClient: PublicClient;
 	queues: Queues;
+	tokenList: TokenListService;
 	config: Config;
 	validator: ProposalValidator;
 	operator: EscrowOperator;
@@ -73,7 +79,11 @@ export function createSharedPublicClient(chain: Chain, transport: Transport): Pu
 	return createPublicClient({ chain, transport, batch: { multicall: { wait: 100 } } });
 }
 
-export async function buildContext(config: Config, logger: Logger): Promise<AppContext> {
+export async function buildContext(
+	config: Config,
+	logger: Logger,
+	tokenListOptions: TokenListOptions = {},
+): Promise<AppContext> {
 	// Database
 	const { db, client: dbClient } = createDb(config.DATABASE_URL, config.VALIDATION_CONCURRENCY);
 	const migrationsFolder = resolve(import.meta.dirname, "../drizzle");
@@ -212,12 +222,22 @@ export async function buildContext(config: Config, logger: Logger): Promise<AppC
 	const operator = new EscrowOperator(walletClient, publicClient, escrowAddress, trampolineFactory);
 	logger.info("escrow operator configured");
 
+	// Load membership before any listener can accept proposals; persist across restarts.
+	const tokenList = createTokenListService(
+		redis,
+		config.CHAIN_ID,
+		logger.child({ component: "token-list" }),
+		tokenListOptions,
+	);
+	await tokenList.start();
+
 	// Setup job schedulers
 	await setupJobSchedulers(queues, {
 		retentionSweepIntervalSecs: config.RETENTION_SWEEP_INTERVAL_SECS,
 		penaltyIntervalSecs: config.PENALTY_INTERVAL_SECS,
 		balanceRefreshIntervalSecs: config.BALANCE_REFRESH_INTERVAL_SECS,
 		outcomeCheckIntervalSecs: config.OUTCOME_WORKER_INTERVAL_SECS,
+		tokenListRefreshIntervalSecs: config.TOKEN_LIST_REFRESH_INTERVAL_SECS,
 	});
 
 	return {
@@ -230,6 +250,7 @@ export async function buildContext(config: Config, logger: Logger): Promise<AppC
 		settlementAddress,
 		publicClient,
 		queues,
+		tokenList,
 		config,
 		validator,
 		operator,

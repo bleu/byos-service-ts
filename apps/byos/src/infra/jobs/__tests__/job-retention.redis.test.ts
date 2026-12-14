@@ -26,8 +26,14 @@ it("bounds scheduled history, removes successful audit jobs and preserves failed
 			penaltyIntervalSecs: 12,
 			balanceRefreshIntervalSecs: 60,
 			outcomeCheckIntervalSecs: 60,
+			tokenListRefreshIntervalSecs: 3600,
 		});
-		for (const queue of [queues.retention, queues.penalty, queues.balanceRefresh]) {
+		for (const queue of [
+			queues.retention,
+			queues.penalty,
+			queues.balanceRefresh,
+			queues.tokenListRefresh,
+		]) {
 			const jobs = await queue.getJobs(["waiting", "delayed"]);
 			expect(jobs).toHaveLength(1);
 			expect(jobs[0]?.opts).toMatchObject({
@@ -35,6 +41,13 @@ it("bounds scheduled history, removes successful audit jobs and preserves failed
 				removeOnFail: { count: 1000, age: 604800 },
 			});
 		}
+		expect(await queues.tokenListRefresh.getGlobalConcurrency()).toBe(1);
+		const [refresh] = await queues.tokenListRefresh.getJobs(["waiting", "delayed"]);
+		expect(refresh?.opts).toMatchObject({
+			attempts: 3,
+			backoff: { type: "exponential", delay: 60_000 },
+			repeat: { every: 3_600_000 },
+		});
 		for (const proposalId of [1, 2]) {
 			// Capture the job before processing starts so waitUntilFinished can
 			// observe completion even when the successful job is removed immediately.

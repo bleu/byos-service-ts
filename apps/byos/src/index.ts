@@ -14,6 +14,7 @@ import { createOutcomeWorker } from "./infra/jobs/outcome-worker.js";
 import { createPenaltyWorker } from "./infra/jobs/penalty.js";
 import { createRetentionWorker } from "./infra/jobs/retention.js";
 import { createSlackWorker, enqueueSlackNotification } from "./infra/jobs/slack-worker.js";
+import { createTokenListRefreshWorker } from "./infra/jobs/token-list-refresh.js";
 
 async function main() {
 	// 1. Parse config (fail-fast)
@@ -46,6 +47,7 @@ async function main() {
 		cL,
 		validator: ctx.validator,
 		candidateStore,
+		tokenAllowlist: ctx.tokenList,
 		solveBearerToken: config.SOLVE_BEARER_TOKEN,
 		onAuditEvent: ctx.onAuditEvent,
 		logger,
@@ -64,6 +66,7 @@ async function main() {
 		cL,
 		validator: ctx.validator,
 		candidateStore,
+		tokenAllowlist: ctx.tokenList,
 		solveBearerToken: config.SOLVE_BEARER_TOKEN,
 		selectorBufferMs: config.SELECTOR_BUFFER_MS,
 		subsolvingEndpoints: config.SUBSOLVERS_ENDPOINTS,
@@ -136,7 +139,14 @@ async function main() {
 		logger: logger.child({ worker: "outcome" }),
 	});
 
+	const tokenListWorker = createTokenListRefreshWorker(
+		ctx.redis,
+		ctx.tokenList,
+		logger.child({ worker: "token-list-refresh" }),
+	);
+
 	const workers = [
+		tokenListWorker,
 		auditWorker,
 		retentionWorker,
 		balanceRefreshWorker,
@@ -168,6 +178,7 @@ async function main() {
 		// Close non-audit workers first (they may emit audit events during teardown)
 		const nonAuditWorkers = workers.filter((w) => w !== auditWorker);
 		await Promise.all(nonAuditWorkers.map((w) => w.close()));
+		await ctx.tokenList.close();
 		logger.info("background workers closed");
 
 		// Drain the audit backlog before closing: worker.close() only finishes

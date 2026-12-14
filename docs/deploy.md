@@ -59,6 +59,7 @@ Create `.env.byos` with the values below. Use `.env.byos` under `env/<project>/`
 
 | Variable | Default | Description |
 |----------|---------|-------------|
+| `TOKEN_LIST_REFRESH_INTERVAL_SECS` | `3600` | Refresh the union of CoW token lists in the background. Startup loads a persisted Redis snapshot or downloads one before serving traffic. |
 | `ORDERBOOK_URL` | Derived from `CHAIN_ID` | CoW orderbook API URL. Override for barn or staging environments. |
 | `SUBMITTER_ADDRESS` | — | Address used as `from` in settlement simulation. Must hold `SUBMITTER_ROLE` on the Escrow contract. If not set, a dummy address is used. |
 | `MIN_COLLATERAL` | `10000000000000000` (0.01 ETH) | Minimum escrow balance in wei required to accept a proposal |
@@ -251,3 +252,5 @@ To apply the resource and policy changes without removing persisted data:
 docker build -t byos-service:local .
 PROJECT=bnb-prod docker compose --env-file env/bnb-prod/.env -f docker-compose.prod-local.yml up -d redis byos
 ```
+
+Token admission and refresh behavior are documented in [Token allowlist operations](operations/token-allowlist.md). A cold deployment needs HTTPS access to `api.github.com` and `raw.githubusercontent.com`; a persisted snapshot permits restart during an upstream outage.

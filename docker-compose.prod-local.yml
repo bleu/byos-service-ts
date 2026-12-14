@@ -88,7 +88,8 @@ services:
         interval: 3s
         timeout: 2s
         retries: 20
-        start_period: 10s
+        # Cold startup can download the initial token-list snapshot.
+        start_period: 150s
 
     fynd:
       image: ghcr.io/propeller-heads/fynd:0.129.6
