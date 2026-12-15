@@ -64,12 +64,44 @@ jobs:
             echo "::error::DEPLOY_HOST must be a hostname or IPv4 address."
             exit 1
           fi
-          printf 'Host %s\n  HostKeyAlias bleu-generic-deploy\n  StrictHostKeyChecking yes\n  ConnectTimeout 15\n' \
+          printf 'Host %s\n  HostKeyAlias bleu-generic-deploy\n  StrictHostKeyChecking yes\n  ConnectTimeout 30\n' \
             "$DEPLOY_HOST" > ~/.ssh/config
           chmod 600 ~/.ssh/config
+      - name: Diagnose tailnet reachability
+        # Logs are public: report only whether the deploy host is visible, never the peer list.
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          echo "Runner backend state: $(tailscale status --json | jq -r .BackendState)"
+          if tailscale status --json | jq -e --arg ip "$DEPLOY_HOST" \
+            '[.Peer[]? | select((.TailscaleIPs // []) | index($ip))] | length > 0' >/dev/null; then
+            echo "Deploy host is in the runner's netmap."
+          else
+            echo "::warning::Deploy host is NOT in the runner's netmap (policy/tag issue or netmap not yet synced)."
+          fi
+          if tailscale ping --c 5 --timeout 5s --until-direct=false "$DEPLOY_HOST" >/dev/null 2>&1; then
+            echo "tailscale ping: deploy host answered."
+          else
+            echo "::warning::tailscale ping: deploy host did not answer."
+          fi
+          if timeout 10 bash -c 'exec 3<>"/dev/tcp/$1/22"' _ "$DEPLOY_HOST" 2>/dev/null; then
+            echo "TCP 22: open."
+          else
+            echo "::warning::TCP 22: unreachable."
+          fi
       - name: Verify private SSH access
         run: |
-          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
-            "$DEPLOY_USER@$DEPLOY_HOST" true
+          set -uo pipefail
+          for attempt in 1 2 3 4 5; do
+            if ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=30 \
+              "$DEPLOY_USER@$DEPLOY_HOST" true; then
+              echo "SSH reachable on attempt $attempt."
+              exit 0
+            fi
+            echo "SSH attempt $attempt failed; retrying in 10s."
+            sleep 10
+          done
+          echo "::error::Deploy host unreachable over SSH after 5 attempts."
+          exit 1
       - name: Build and deploy the tested revision on Hetzner
         run: bash scripts/release-remote.sh "$DEPLOY_SHA" --all
