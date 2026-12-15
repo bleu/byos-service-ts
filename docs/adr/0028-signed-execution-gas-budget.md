@@ -60,3 +60,24 @@ is not rebated. No additional service-level maximum is introduced because larger
 allowances reduce competitiveness and remain subject to user fill constraints.
 The contract gas check is not a hard gas-forwarding cap, and the driver's separate
 transaction cap does not guarantee headroom up to the signed allowance.
+
+## Operator transaction gas is a separate policy
+
+Escrow debit/pause transactions use an estimated execution limit plus 50,000 gas,
+with a 150,000 gas floor. A permissionless withdrawal of accumulated debits can
+reset storage after estimation and increase the next debit's cost. An account can
+also receive collateral between estimation and execution. Headroom covers these
+state changes without changing requested liability or the route gas cut; only
+actual gas used is paid. Validate this against the pinned contract generation.
+
+A confirmed reverted debit is not automatically retried or replaced. Preserve its
+block and transaction evidence for manual reconciliation (ADR-0027). Uncertain
+broadcasts recover their original bytes. This does not change the signed route
+budget's post-execution check or introduce a hard execution gas cap.
+
+The pricing estimate remains full simulated transaction gas plus unused signed
+execute-body allowance, then the existing 30k buffer once. Simulated refunds and
+outside-body variance retain the accepted risks above. Successful settlements do
+not create an additional gas-variance liability. Reverted settlements use actual
+receipt cost plus their frozen cap; confirmed abandonment uses its frozen cap plus
+25,000 gas at the frozen auction price. Those sources accumulate before collection.

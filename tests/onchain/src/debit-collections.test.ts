@@ -8,6 +8,7 @@ import {
 	type Abi,
 	type Address,
 	createPublicClient,
+	createTestClient,
 	createWalletClient,
 	type Hex,
 	http,
@@ -262,5 +263,85 @@ describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1")(
 				}
 			},
 		);
+		it("collects after an independent sweeper resets accumulated debits after signing", async () => {
+			const transport = http(rpcUrl);
+			const client = createPublicClient({ chain: foundry, transport, pollingInterval: 20 });
+			const wallet = createWalletClient({ account, chain: foundry, transport });
+			const receipt = await client.waitForTransactionReceipt({
+				hash: await wallet.deployContract({
+					abi: artifact.abi as Abi,
+					bytecode: artifact.bytecode as Hex,
+					args: [
+						0,
+						account.address,
+						account.address,
+						[],
+						86400n,
+						86400n,
+						account.address,
+						"BYOS Escrow",
+						"BYOS",
+					],
+				}),
+			});
+			const escrow = receipt.contractAddress;
+			if (!escrow) throw new Error("Escrow deployment missing");
+			await client.waitForTransactionReceipt({
+				hash: await wallet.writeContract({
+					address: escrow,
+					abi: EscrowAbi,
+					functionName: "deposit",
+					args: [subSolver],
+					value: 1_000_000n,
+				}),
+			});
+			const factory = await client.readContract({
+				address: escrow,
+				abi: getters,
+				functionName: "TRAMPOLINE_FACTORY",
+			});
+			const operator = new EscrowOperator(wallet, client, escrow, factory);
+			const reason = `0x${"55".repeat(32)}` as Hex;
+			await client.waitForTransactionReceipt({
+				hash: await wallet.writeContract({
+					address: escrow,
+					abi: EscrowAbi,
+					functionName: "debit",
+					args: [subSolver, 1n, reason],
+				}),
+			});
+			const signed = await operator.signDebit(subSolver, 100n, reason);
+			const sweeper = privateKeyToAccount(`0x${"02".repeat(32)}` as Hex);
+			await createTestClient({ mode: "anvil", chain: foundry, transport }).setBalance({
+				address: sweeper.address,
+				value: 10n ** 18n,
+			});
+			const sweepWallet = createWalletClient({ account: sweeper, chain: foundry, transport });
+			await client.waitForTransactionReceipt({
+				hash: await sweepWallet.writeContract({
+					address: escrow,
+					abi: parseAbi(["function withdrawDebits()"]),
+					functionName: "withdrawDebits",
+				}),
+			});
+			expect(
+				await client.readContract({
+					address: escrow,
+					abi: getters,
+					functionName: "accumulatedDebits",
+				}),
+			).toBe(0n);
+			const collected = await client.waitForTransactionReceipt({
+				hash: await operator.broadcastSignedDebit(signed.rawTransaction),
+			});
+			expect(collected.status).toBe("success");
+			expect(
+				await client.readContract({
+					address: escrow,
+					abi: getters,
+					functionName: "accumulatedDebits",
+				}),
+			).toBe(100n);
+		});
 	},
 );
