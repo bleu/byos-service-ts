@@ -65,6 +65,12 @@ port. Every active binding must have an explicit port. Shared credentials must b
 nonempty. Use URL-safe database/Redis passwords because Compose constructs URLs
 from them. Container listener ports must match the Compose targets.
 
+The BYOS runtime image sets `NODE_ENV=production` for staging and production.
+Each project's `.env.byos` must contain a nonblank `SOLVE_BEARER_TOKEN` and a valid
+`SUBMITTER_ADDRESS` before deployment. Configure the driver with the same token;
+the submitter must be the actual settlement transaction origin with the Escrow's
+`SUBMITTER_ROLE`. Missing settings stop BYOS at startup.
+
 Service configuration is described in [the deployment guide](deploy.md),
 `.env.example`, `.env.fynd-subsolver.example`, and
 `.env.binance-subsolver.example`. Fynd’s file must include `FYND_CHAIN` and

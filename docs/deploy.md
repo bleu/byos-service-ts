@@ -55,14 +55,28 @@ Create `.env.byos` with the values below. Use `.env.byos` under `env/<project>/`
 
 > **Cross-repo dependency.** `OPERATOR_PRIVATE_KEY` must be the private key of the address set as `ESCROW_OPERATOR` during contract deployment.
 
+#### Required when `NODE_ENV=production`
+
+The Docker runtime image sets `NODE_ENV=production` for both production and staging.
+Set both values in each project's `env/<project>/.env.byos` before deploying this
+version. Missing settings or a blank bearer token fail startup before connections,
+listeners, or workers start. The driver must send the matching bearer token.
+
+| Variable | Description |
+|----------|-------------|
+| `SOLVE_BEARER_TOKEN` | Nonblank bearer token required on `/solve` and `/notify` requests. |
+| `SUBMITTER_ADDRESS` | Actual settlement transaction-origin address used as simulation `from`. Must hold `SUBMITTER_ROLE` on the configured Escrow. |
+
+When `NODE_ENV` is unset or differs from `production`, both settings remain
+optional; an omitted submitter uses the development dummy. BYOS does not set a
+`NODE_ENV` default or check the submitter's on-chain role during config validation.
+
 #### Optional
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `ORDERBOOK_URL` | Derived from `CHAIN_ID` | CoW orderbook API URL. Override for barn or staging environments. |
-| `SUBMITTER_ADDRESS` | — | Address used as `from` in settlement simulation. Must hold `SUBMITTER_ROLE` on the Escrow contract. If not set, a dummy address is used. |
 | `MIN_COLLATERAL` | `10000000000000000` (0.01 ETH) | Minimum escrow balance in wei required to accept a proposal |
-| `SOLVE_BEARER_TOKEN` | — | Bearer token required on `/solve` and `/notify` requests. **Strongly recommended in production.** |
 | `SLACK_TOKEN` | — | Slack bot token for operational alerts (requires `SLACK_CHANNEL`). Recommended for production. |
 | `SLACK_CHANNEL` | — | Slack channel for alerts (requires `SLACK_TOKEN`) |
 | `COW_EXPLORER_URL` | `https://explorer.cow.fi` | CoW Explorer base URL. Override for non-mainnet chains (e.g. `https://explorer.cow.fi/bnb` for BSC) |
