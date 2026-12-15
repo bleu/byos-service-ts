@@ -64,6 +64,7 @@ export type AuditKind =
 	  };
 
 export interface AuditEvent {
+	idempotencyKey?: string;
 	occurredAt: Date;
 	kind: AuditKind;
 }

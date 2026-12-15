@@ -93,6 +93,7 @@ function worker() {
 	const sign = vi.fn(async () => ({ rawTransaction: "0xab" as Hex, hash }));
 	let broadcast = false;
 	const operator: DebitEscrow = {
+		effectiveBalance: async () => 999999n,
 		signDebit: sign,
 		broadcastSignedDebit: vi.fn(async () => {
 			broadcast = true;
@@ -665,3 +666,30 @@ it.each([false, true])(
 		expect(await ctx.db.select().from(settlementNotifications)).toHaveLength(1);
 	},
 );
+
+it("quarantines a signed aggregate when one abandonment later succeeds", async () => {
+	const first = await bid();
+	const second = await bid();
+	for (const id of [first, second]) {
+		await notify(id, "settlementStarted");
+		await notify(id, "cancelled");
+	}
+	const w = worker();
+	w.config.operator.effectiveBalance = async () => 1_000_000_000n;
+	await runNonSettlementDebits(w.config, new Map());
+	expect(w.sign).not.toHaveBeenCalled();
+	w.config.minCollateral = 100_000n;
+	w.config.operator.debitOutcome = async () => null;
+	await runNonSettlementDebits(w.config, new Map());
+	expect(w.sign).toHaveBeenCalledTimes(1);
+	await notify(first, "success");
+	expect((await attemptFor(first)).status).toBe("needs_reconciliation");
+	await runNonSettlementDebits(w.config, new Map());
+	expect(w.sign).toHaveBeenCalledTimes(1);
+	const batches = await ctx.db
+		.select()
+		.from(debitOperations)
+		.where(eq(debitOperations.sourceKind, "penalty-batch"));
+	expect(batches).toHaveLength(1);
+	expect(batches[0]?.status).toBe("needs_reconciliation");
+});

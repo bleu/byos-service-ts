@@ -16,6 +16,7 @@ export class EscrowValidator implements ValidateProposal {
 		escrowAddress: Address,
 		private readonly minCollateral: bigint,
 		private readonly logger?: Logger,
+		private readonly readEpoch?: (subSolver: Address) => Promise<string>,
 	) {
 		this.readBalance = createBatchedEscrowBalanceReader(publicClient, escrowAddress);
 		this.readBalanceBatch = createEscrowBalanceReader(publicClient, escrowAddress);
@@ -38,7 +39,7 @@ export class EscrowValidator implements ValidateProposal {
 			for (const [i, address] of addresses.entries()) {
 				const balance = balances[i];
 				if (balance != null) {
-					const key = address.toLowerCase();
+					const key = `${address.toLowerCase()}:${(await this.readEpoch?.(address)) ?? "0"}`;
 					this.cache.set(key, Promise.resolve(balance));
 				}
 			}
@@ -49,7 +50,7 @@ export class EscrowValidator implements ValidateProposal {
 
 	/** One authoritative read per address per auction, including concurrent callers. */
 	async getBalance(subSolver: Address): Promise<bigint> {
-		const key = subSolver.toLowerCase();
+		const key = `${subSolver.toLowerCase()}:${(await this.readEpoch?.(subSolver)) ?? "0"}`;
 		const cached = this.cache.get(key);
 		if (cached !== undefined) return cached;
 

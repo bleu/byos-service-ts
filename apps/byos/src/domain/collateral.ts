@@ -30,6 +30,10 @@ export function perProposalCL(
 }
 
 /** Delivery credits are not escrow available for gas or Track A penalties. */
-export function availableCollateral(escrowBalance: bigint, bufferBalance: bigint): bigint {
-	return escrowBalance - (bufferBalance > 0n ? bufferBalance : 0n);
+export function availableCollateral(
+	escrowBalance: bigint,
+	bufferBalance: bigint,
+	penaltyBalance = 0n,
+): bigint {
+	return escrowBalance - (bufferBalance > 0n ? bufferBalance : 0n) - penaltyBalance;
 }

@@ -28,3 +28,23 @@ reinterpreted.
 The contract owns the arithmetic invariant: collection plus shortfall equals the
 request. The service trusts it and only verifies event identity (Escrow emitter,
 sub-solver, reason, and exactly one debit event).
+
+## Penalty ledger cutover (migration 0023)
+
+Stop every old financial worker before applying migrations 0021 through 0023.
+Drain old loose submissions before the v1 zero-slippage configuration cutover.
+Keep the Escrow generation, signer and chain configuration of signed operations.
+
+Unsigned revert and evidence-backed abandonment sources enter the penalty ledger.
+Existing signed operations retain their original source and bytes and finish through
+legacy recovery. Never insert a second liability for a signed source. A reserved nonce
+also requires review if its source is corrected before signature: do not silently
+abandon nonce space or create a replacement debit.
+
+Inspect ledger source amount, exact batch membership, actual collection and recorded
+collection shortfall separately. Closed shortfalls must not become debt against a new
+deposit. A failed or uncertain collection keeps its liability reserved. Financial audit
+outbox entries have stable identities and are re-enqueued after Redis outages.
+
+Replicas must use the same database and Redis. Collection updates a shared balance
+cache revision; candidates validated before that collection must be resubmitted.

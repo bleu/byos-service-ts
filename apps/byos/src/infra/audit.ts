@@ -52,13 +52,17 @@ export async function insertAuditEvent(db: Db, event: AuditEvent): Promise<void>
 			break;
 	}
 
-	await db.insert(auditEvents).values({
-		proposalId,
-		eventType: eventType(kind),
-		subSolver,
-		orderUid,
-		settlementTxHash,
-		payload: auditPayload(kind),
-		occurredAt: event.occurredAt,
-	});
+	await db
+		.insert(auditEvents)
+		.values({
+			dedupKey: event.idempotencyKey,
+			proposalId,
+			eventType: eventType(kind),
+			subSolver,
+			orderUid,
+			settlementTxHash,
+			payload: auditPayload(kind),
+			occurredAt: event.occurredAt,
+		})
+		.onConflictDoNothing();
 }

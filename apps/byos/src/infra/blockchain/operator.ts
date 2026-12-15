@@ -38,6 +38,15 @@ export class EscrowOperator {
 		return hash;
 	}
 
+	async effectiveBalance(subSolver: Address): Promise<bigint> {
+		return this.publicClient.readContract({
+			address: this.escrowAddress,
+			abi: EscrowAbi,
+			functionName: "effectiveBalance",
+			args: [subSolver],
+		});
+	}
+
 	async nonceContext(): Promise<{ key: string; pendingNonce: number }> {
 		const account = this.walletClient.account;
 		if (!account) throw new Error("escrow operator account missing");

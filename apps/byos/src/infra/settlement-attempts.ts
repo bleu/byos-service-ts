@@ -4,6 +4,7 @@ import { type Address, type Hex, keccak256 } from "viem";
 import type { Db } from "../db/index.js";
 import {
 	debitOperations,
+	penaltyEntries,
 	proposals,
 	proposalsLog,
 	settlementAttemptMembers,
@@ -182,7 +183,25 @@ export async function recordSettlementNotification(
 					),
 				)
 				.for("update");
-			if (operation?.rawTransaction || attempt.penaltyTxHash) {
+
+			let collection = operation;
+			if (operation) {
+				const [entry] = await tx
+					.select()
+					.from(penaltyEntries)
+					.where(eq(penaltyEntries.sourceOperationId, operation.id));
+				if (entry?.collectionOperationId && entry.collectionOperationId !== operation.id) {
+					[collection] = await tx
+						.select()
+						.from(debitOperations)
+						.where(eq(debitOperations.id, entry.collectionOperationId));
+				}
+			}
+			if (
+				collection?.rawTransaction ||
+				collection?.operatorNonce != null ||
+				attempt.penaltyTxHash
+			) {
 				status = "needs_reconciliation";
 				reconciliationReason =
 					"Settlement outcome conflicts with a signed or landed abandonment debit";
@@ -191,12 +210,26 @@ export async function recordSettlementNotification(
 				await tx
 					.update(debitOperations)
 					.set({
-						status: operation.rawTransaction ? "needs_reconciliation" : "cancelled",
+						status:
+							collection?.rawTransaction || collection?.operatorNonce != null
+								? "needs_reconciliation"
+								: "cancelled",
 						lastError: "Settlement outcome superseded abandonment",
 						leaseOwner: null,
 						leaseExpiresAt: null,
 					})
 					.where(eq(debitOperations.id, operation.id));
+			if (
+				(collection?.rawTransaction || collection?.operatorNonce != null) &&
+				collection.id !== operation?.id
+			)
+				await tx
+					.update(debitOperations)
+					.set({
+						status: "needs_reconciliation",
+						lastError: "Settlement outcome conflicts with signed penalty batch",
+					})
+					.where(eq(debitOperations.id, collection.id));
 		} else if (
 			status === "awaiting_evidence" &&
 			startedAt &&

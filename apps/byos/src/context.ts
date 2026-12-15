@@ -20,6 +20,7 @@ import { createEscrowBalanceReader, EscrowValidator } from "./infra/blockchain/e
 import { resolveFlashLoanRouter } from "./infra/blockchain/flash-loan-router.js";
 import { EscrowOperator } from "./infra/blockchain/operator.js";
 import { ProposalValidator, SimulationValidator } from "./infra/blockchain/validator.js";
+import { collateralEpoch } from "./infra/storage.js";
 
 export type { ProposalValidator };
 
@@ -161,6 +162,7 @@ export async function buildContext(config: Config, logger: Logger): Promise<AppC
 		escrowAddress,
 		minCollateralWei,
 		logger.child({ component: "escrow" }),
+		(address) => collateralEpoch(db, address),
 	);
 
 	// Resolve protocol deployment metadata once, outside /solve and validation.
