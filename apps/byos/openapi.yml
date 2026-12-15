@@ -1109,10 +1109,21 @@ components:
             - $ref: "#/components/schemas/I256"
         threshold:
           description: |
-            The configured collateral threshold (`c_l`), in wei, as a
+            The delivery collection threshold (`MIN_COLLATERAL / 5`), in wei, as a
             decimal string.
           allOf:
             - $ref: "#/components/schemas/U256"
+        slippage:
+          description: Recorded lifetime delivery totals in native-token wei. Positive means over-delivery. Includes cleared entries; excludes penalties.
+          type: object
+          required: [positiveAmount, negativeAmount, netAmount]
+          properties:
+            positiveAmount:
+              $ref: "#/components/schemas/U256"
+            negativeAmount:
+              $ref: "#/components/schemas/U256"
+            netAmount:
+              $ref: "#/components/schemas/I256"
         entries:
           description: Uncleared buffer entries that make up `outstandingBalance`.
           type: array

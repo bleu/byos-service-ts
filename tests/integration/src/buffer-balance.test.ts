@@ -35,6 +35,7 @@ describe("GET /buffer-balance", () => {
 		expect(body.outstandingBalance).toBe("0");
 		expect(body.threshold).toBeDefined();
 		expect(body.entries).toEqual([]);
+		expect(body.slippage).toEqual({ positiveAmount: "0", negativeAmount: "0", netAmount: "0" });
 	});
 
 	it("returns uncleared entries for the authenticated subsolver", async () => {

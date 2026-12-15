@@ -7,6 +7,7 @@ import { createTestDb } from "../../../../test/setup.js";
 import {
 	bufferEntries,
 	debitOperations,
+	proposals,
 	proposalsLog,
 	settlementAttempts,
 } from "../../../db/schema.js";
@@ -952,24 +953,50 @@ describe("buffer debits", () => {
 		expect(proposal?.status).toBe("settled");
 	});
 
-	it("ignores settled proposals without aggressive buffer", async () => {
-		// minBuyAmount == quoteBuyAmount: no buffer accounting
-		const candidate = sampleCandidate({
-			minBuyAmount: 1000n,
-			quoteBuyAmount: 1000n,
-			gasLimit: 1_000_000n,
-		});
+	it.each([950n, 1000n, 1050n])(
+		"records delivery %s when the signed floor equals the quote",
+		async (delta) => {
+			// Equal amounts still require delivery observation.
+			const candidate = sampleCandidate({
+				minBuyAmount: 1000n,
+				quoteBuyAmount: 1000n,
+				gasLimit: 1_000_000n,
+			});
+			await store.insertAsSubmitted(ctx.db, candidate, ETHER.toString(), BASE_SOLUTION_PRICES);
+			const tx: Hex = `0x${candidate.id.toString(16).padStart(64, "0")}`;
+			const submitted = (await store.get(ctx.db, candidate.id))!;
+			await store.applySettlementOutcome(ctx.db, submitted, { kind: "succeeded", txHash: tx });
+
+			const operator = bufferOperator(new Map([[tx.toLowerCase(), delta]]));
+			await runBufferDebits(config(operator), new Map());
+
+			// Exact delivery has a zero entry and remains auditable.
+			const exists = await store.bufferEntryExistsForProposal(ctx.db, candidate.id);
+			expect(exists).toBe(true);
+		},
+	);
+
+	it("retains gross delivery totals after clearing and live proposal retention", async () => {
+		const isolated = "0xdead000000000000000000000000000000000abc" as Address;
+		const candidate = sampleCandidate({ subSolver: isolated });
 		await store.insertAsSubmitted(ctx.db, candidate, ETHER.toString(), BASE_SOLUTION_PRICES);
-		const tx: Hex = `0x${candidate.id.toString(16).padStart(64, "0")}`;
-		const submitted = (await store.get(ctx.db, candidate.id))!;
-		await store.applySettlementOutcome(ctx.db, submitted, { kind: "succeeded", txHash: tx });
-
-		const operator = bufferOperator(new Map());
-		await runBufferDebits(config(operator), new Map());
-
-		// No entry should exist for this proposal
-		const exists = await store.bufferEntryExistsForProposal(ctx.db, candidate.id);
-		expect(exists).toBe(false);
+		await store.insertBufferEntry(ctx.db, {
+			subSolver: isolated,
+			proposalId: candidate.id,
+			orderUid: candidate.orderUid,
+			buyToken: candidate.buyToken,
+			delta: "1050",
+			gap: "-50",
+			nativeTokenAmount: "-50",
+		});
+		await store.clearBufferEntries(ctx.db, isolated, PENALTY_TX);
+		await ctx.db.delete(proposals).where(eq(proposals.id, candidate.id));
+		expect(await store.slippageTotals(ctx.db, isolated)).toEqual({
+			positiveAmount: "50",
+			negativeAmount: "0",
+			netAmount: "50",
+		});
+		expect(await store.bufferEntryExistsForProposal(ctx.db, candidate.id)).toBe(true);
 	});
 
 	it("does not double-debit when finalize fails after a successful on-chain debit", async () => {

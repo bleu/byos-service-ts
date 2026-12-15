@@ -1,6 +1,6 @@
 # Slippage Protection
 
-Status: accepted
+Status: accepted; v1 configuration restriction added
 
 Spec: docs/shared/design-document.md#simulation
       https://bleu.github.io/byos-docs/design-document#simulation
@@ -80,3 +80,17 @@ Rejected: the on-chain protocol already handles the case via the floor check. Th
 - **Sub-solvers with loose slippage beyond the cap are rejected.** The default 100 bps / 1 ETH cap is conservative; operators with higher-risk tolerance can raise it.
 - **Buy-token price is always fetched at validation time.** For sell orders, a missing price is a hard rejection (fail closed). This is a new orderbook dependency relative to the pre-COW-1297 validator.
 - **`simulationBuyAmount` is a new nullable column.** Null for proposals validated before this feature; the effective buy amount falls back to `quoteBuyAmount` in that case.
+
+## V1 configuration restriction
+
+Keep the gap-check and delivery accounting mechanisms for future use, but require
+both slippage limits to be zero at startup in v1. Nonzero values are configuration
+errors. Thus new proposals must sign equal minimum and quote amounts. Selection
+also excludes loose cached candidates. This supersedes the earlier nonzero defaults,
+not the availability of the underlying feature code. Re-enabling it requires a new
+collateral exposure review before rollout.
+
+Observe successful delivery even with equal signed amounts. Record gross positive,
+gross negative and net slippage separately from penalty liabilities. These observations
+do not automatically offset revert or non-settlement penalties. Keep cleared delivery
+history after live proposal retention, without inventing previously discarded evidence.

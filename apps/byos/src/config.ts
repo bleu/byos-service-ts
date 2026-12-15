@@ -161,12 +161,12 @@ export const configSchema = z.object({
 
 	// Slippage protection (ADR-0019)
 	/** Maximum allowed gap between minBuyAmount and quoteBuyAmount, in basis points. */
-	MAX_PROPOSAL_SLIPPAGE_BPS: z.string().regex(/^\d+$/, "Must be a decimal integer").default("100"),
+	MAX_PROPOSAL_SLIPPAGE_BPS: z.string().regex(/^\d+$/, "Must be a decimal integer").default("0"),
 	/** Maximum allowed gap between minBuyAmount and quoteBuyAmount, in native token wei. */
 	MAX_PROPOSAL_SLIPPAGE_NATIVE: z
 		.string()
 		.regex(/^\d+$/, "Must be a decimal wei amount")
-		.default("1000000000000000000"),
+		.default("0"),
 
 	// Rate limiting (ADR-0015). All are operational tuning parameters —
 	// the defaults are sized from the reference client's poll volume, not
@@ -216,6 +216,15 @@ export const configSchema = z.object({
 });
 
 const refinedConfigSchema = configSchema.superRefine((cfg, ctx) => {
+	for (const field of ["MAX_PROPOSAL_SLIPPAGE_BPS", "MAX_PROPOSAL_SLIPPAGE_NATIVE"] as const) {
+		if (BigInt(cfg[field]) !== 0n)
+			ctx.addIssue({
+				code: z.ZodIssueCode.custom,
+				path: [field],
+				message: "must be zero for the v1 slippage policy",
+			});
+	}
+
 	if (cfg.SUBSOLVERS_ENDPOINTS.length > 0 && !cfg.SUBSOLVER_BEARER) {
 		ctx.addIssue({
 			code: z.ZodIssueCode.custom,

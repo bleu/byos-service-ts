@@ -101,7 +101,7 @@ async function seedSimulatedProposalOther(nonce: bigint, orderUid: `0x${string}`
 	const sellToken = SELL_TOKEN as Address;
 	const buyToken = BUY_TOKEN as Address;
 	const sellAmount = 10n ** 18n;
-	const minBuyAmount = 2n * 10n ** 18n;
+	const minBuyAmount = 3n * 10n ** 18n;
 	// Higher quoteBuyAmount = better score = wins the competition
 	const quoteBuyAmount = 3n * 10n ** 18n;
 	const now = BigInt(Math.floor(Date.now() / 1000));

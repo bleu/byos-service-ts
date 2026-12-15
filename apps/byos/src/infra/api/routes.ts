@@ -565,7 +565,8 @@ export function createPublicRoutes(config: RoutesConfig) {
 
 		return c.json({
 			outstandingBalance: outstandingBalance.toString(),
-			threshold: config.cL.toString(),
+			threshold: (config.cL / 5n).toString(),
+			slippage: await store.slippageTotals(config.db, reader),
 			entries: entries.map((e) => ({
 				proposalId: e.proposalId,
 				orderUid: e.orderUid,

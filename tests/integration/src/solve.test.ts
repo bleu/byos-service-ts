@@ -345,7 +345,7 @@ describe("same-sub-solver alternatives", () => {
 					sellToken: SELL_TOKEN,
 					buyToken: BUY_TOKEN,
 					sellAmount: 10n ** 18n,
-					minBuyAmount: 10n ** 18n,
+					minBuyAmount: amount * 10n ** 18n,
 					quoteBuyAmount: amount * 10n ** 18n,
 					gasLimit: 1_000_000n,
 				});

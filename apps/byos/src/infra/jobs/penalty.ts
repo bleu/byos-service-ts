@@ -385,8 +385,7 @@ async function finalizeBufferDebit(
 }
 
 /**
- * Processes buffer accounting for settled proposals with aggressive slippage
- * (minBuyAmount < quoteBuyAmount).
+ * Processes buffer accounting for all settled proposals, including equal floor and quote.
  *
  * Step 1: Record a ledger entry per proposal (signed: positive = under-delivery,
  *         negative = over-delivery credit).
@@ -415,7 +414,7 @@ export async function runBufferDebits(
 		return;
 	}
 
-	const bufferPending = pending.filter((p) => p.minBuyAmount < p.quoteBuyAmount);
+	const bufferPending = pending;
 	const affectedSubSolvers = new Set<Address>();
 
 	// Step 2: For each proposal without a ledger entry, compute and insert one.

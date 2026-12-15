@@ -12,6 +12,14 @@ const base = {
 };
 
 describe("parseConfig", () => {
+	it("requires both v1 slippage limits to be zero", () => {
+		expect(parseConfig(base).MAX_PROPOSAL_SLIPPAGE_BPS).toBe("0");
+		expect(parseConfig(base).MAX_PROPOSAL_SLIPPAGE_NATIVE).toBe("0");
+		for (const key of ["MAX_PROPOSAL_SLIPPAGE_BPS", "MAX_PROPOSAL_SLIPPAGE_NATIVE"]) {
+			expect(() => parseConfig({ ...base, [key]: "1" })).toThrow(`${key}: must be zero`);
+			expect(() => parseConfig({ ...base, [key]: "0" })).not.toThrow();
+		}
+	});
 	it("requires a bearer token for sub-solver forwarding and redacts it", () => {
 		const forwarding = { ...base, SUBSOLVERS_ENDPOINTS: "http://subsolver:3001" };
 		expect(() => parseConfig(forwarding)).toThrow(/SUBSOLVER_BEARER/);
