@@ -111,3 +111,29 @@ RUN_ONCHAIN_TESTS=1 ANVIL_STATE_PATH=/absolute/path/to/anvil-state.json \
 It executes through GPv2Settlement and the VaultRelayer, confirms that missing
 approval or balance prevents simulation, and checks that successful measurement
 neither persists a presignature nor consumes the user's balance or allowance.
+
+## Debit collection persistence
+
+`debit-collections.test.ts` runs the production Escrow operator and non-settlement
+penalty worker against a disposable, unforked Anvil instance and an isolated
+Postgres database. It covers partial and zero collection, actual escrow balances,
+financial records, repeated processing, and top-ups after an absorbed shortfall.
+It requires Anvil and Postgres, without the offline-mode state or CoW stack:
+
+```sh
+RUN_ONCHAIN_TESTS=1 pnpm test:onchain tests/onchain/src/debit-collections.test.ts
+```
+
+The separate `artifacts/debit-collections-escrow.json` fixture contains only the
+constructor ABI and creation bytecode needed for deployment. Its `source` field
+records the merged contracts revision. Regenerate it from a clean checkout of
+that revision; the service ABI continues to drive all deposit and debit calls:
+
+```sh
+forge build --root "$BYOS_CONTRACTS_DIR" --skip test --skip script
+contracts_commit=$(git -C "$BYOS_CONTRACTS_DIR" rev-parse HEAD)
+jq --arg commit "$contracts_commit" \
+  '{source: {repository: "https://github.com/bleu/byos-contracts", commit: $commit}, abi: [.abi[] | select(.type == "constructor")], bytecode: .bytecode.object}' \
+  "$BYOS_CONTRACTS_DIR/out/Escrow.sol/Escrow.json" > tests/onchain/artifacts/debit-collections-escrow.json
+pnpm exec biome format --write tests/onchain/artifacts/debit-collections-escrow.json
+```

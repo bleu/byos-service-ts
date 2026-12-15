@@ -32,6 +32,7 @@ describe("dashboard fixture", () => {
 				from: new Date("2026-09-01T12:00:00.000Z"),
 				to: new Date("2026-09-02T12:00:01.000Z"),
 			};
+			await client`UPDATE audit_events SET payload = payload || '{"requestedAmount":"30000000000000000","shortfall":"20000000000000000"}'::jsonb WHERE event_type = 'penalized'`;
 			const overview = await getOverviewStats(db, range);
 			expect(overview).toMatchObject({
 				received: 8,
@@ -40,6 +41,7 @@ describe("dashboard fixture", () => {
 				simFailed: 1,
 				penalizedCount: 1,
 				bufferDebitedCount: 1,
+				debitShortfallWei: "20000000000000000",
 			});
 			// Mixed-case stored addresses and input must select the same cohort,
 			// including financial audit events and rejection breakdowns.
@@ -66,6 +68,7 @@ describe("dashboard fixture", () => {
 				received: 0,
 				penalizedCount: 0,
 				penalizedAmountWei: "0",
+				debitShortfallWei: "0",
 				rejectionBreakdown: [],
 			});
 

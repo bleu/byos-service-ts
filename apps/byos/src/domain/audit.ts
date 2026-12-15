@@ -28,6 +28,9 @@ export type AuditKind =
 			subSolver: Address;
 			orderUid: string;
 			amount: bigint;
+			/** Absent on historical audit events and queued jobs. */
+			requestedAmount?: bigint;
+			shortfall?: bigint;
 			settlementTxHash: Hex | null;
 			penaltyTxHash: Hex;
 	  }
@@ -37,12 +40,18 @@ export type AuditKind =
 			subSolver: Address;
 			orderUid: string;
 			amount: bigint;
+			/** Absent on historical audit events and queued jobs. */
+			requestedAmount?: bigint;
+			shortfall?: bigint;
 			penaltyTxHash: Hex;
 	  }
 	| {
 			type: "bufferDebited";
 			subSolver: Address;
 			amount: bigint;
+			/** Absent on historical audit events and queued jobs. */
+			requestedAmount?: bigint;
+			shortfall?: bigint;
 			clearTxHash: Hex;
 			entryCount: number;
 	  }
@@ -126,17 +135,29 @@ export function auditPayload(kind: AuditKind): Record<string, unknown> {
 		case "penalized":
 			return {
 				amount: kind.amount.toString(),
+				...(kind.requestedAmount !== undefined
+					? { requestedAmount: kind.requestedAmount.toString() }
+					: {}),
+				...(kind.shortfall !== undefined ? { shortfall: kind.shortfall.toString() } : {}),
 				settlementTxHash: kind.settlementTxHash,
 				penaltyTxHash: kind.penaltyTxHash,
 			};
 		case "nonSettlementDebited":
 			return {
 				amount: kind.amount.toString(),
+				...(kind.requestedAmount !== undefined
+					? { requestedAmount: kind.requestedAmount.toString() }
+					: {}),
+				...(kind.shortfall !== undefined ? { shortfall: kind.shortfall.toString() } : {}),
 				penaltyTxHash: kind.penaltyTxHash,
 			};
 		case "bufferDebited":
 			return {
 				amount: kind.amount.toString(),
+				...(kind.requestedAmount !== undefined
+					? { requestedAmount: kind.requestedAmount.toString() }
+					: {}),
+				...(kind.shortfall !== undefined ? { shortfall: kind.shortfall.toString() } : {}),
 				clearTxHash: kind.clearTxHash,
 				entryCount: kind.entryCount,
 			};

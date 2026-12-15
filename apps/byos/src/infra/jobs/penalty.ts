@@ -49,6 +49,9 @@ export function createPenaltyWorker(connection: Redis, config: PenaltyWorkerConf
 
 const LEASE_SECS = 60;
 interface LandedDebit {
+	requestedAmount: bigint;
+	collectedAmount: bigint;
+	shortfall: bigint;
 	hash: Hex;
 	operationId: number;
 	owner: string;
@@ -110,9 +113,20 @@ async function durableDebit(
 			transactionHash = signed.hash;
 		}
 
-		const outcome = await operator.debitOutcome(transactionHash);
-		if (outcome === "succeeded") {
-			return { hash: transactionHash, operationId: claimed.id, owner };
+		const outcome = await operator.debitOutcome(transactionHash, {
+			subSolver: claimed.subSolver,
+			reason: claimed.reason,
+		});
+		if (outcome && outcome !== "reverted") {
+			if (!(await store.recordDebitCollection(db, claimed.id, owner, outcome))) return null;
+			return {
+				hash: transactionHash,
+				operationId: claimed.id,
+				owner,
+				requestedAmount: claimed.amount,
+				collectedAmount: outcome.collectedAmount,
+				shortfall: outcome.shortfall,
+			};
 		}
 		if (outcome === "reverted") throw new Error(`debit tx ${transactionHash} reverted`);
 
@@ -120,9 +134,21 @@ async function durableDebit(
 		if (broadcastHash.toLowerCase() !== transactionHash.toLowerCase()) {
 			throw new Error(`broadcast returned unexpected debit hash ${broadcastHash}`);
 		}
-		const broadcastOutcome = await operator.debitOutcome(transactionHash);
-		if (broadcastOutcome === "succeeded") {
-			return { hash: transactionHash, operationId: claimed.id, owner };
+		const broadcastOutcome = await operator.debitOutcome(transactionHash, {
+			subSolver: claimed.subSolver,
+			reason: claimed.reason,
+		});
+		if (broadcastOutcome && broadcastOutcome !== "reverted") {
+			if (!(await store.recordDebitCollection(db, claimed.id, owner, broadcastOutcome)))
+				return null;
+			return {
+				hash: transactionHash,
+				operationId: claimed.id,
+				owner,
+				requestedAmount: claimed.amount,
+				collectedAmount: broadcastOutcome.collectedAmount,
+				shortfall: broadcastOutcome.shortfall,
+			};
 		}
 		if (broadcastOutcome === "reverted") throw new Error(`debit tx ${transactionHash} reverted`);
 		throw new Error(`debit tx ${transactionHash} outcome is not yet known`);
@@ -215,7 +241,13 @@ export async function runRevertDebits(
 		attempts.delete(proposal.id);
 
 		try {
-			const result = await store.recordPenalty(db, proposal, amount, penaltyTxHash);
+			const result = await store.recordPenalty(
+				db,
+				proposal,
+				landedDebit.collectedAmount,
+				penaltyTxHash,
+				{ requestedAmount: landedDebit.requestedAmount, shortfall: landedDebit.shortfall },
+			);
 			if ("auditEvent" in result) {
 				await store.completeDebitOperation(db, landedDebit.operationId, landedDebit.owner);
 				onAuditEvent(result.auditEvent);
@@ -224,7 +256,9 @@ export async function runRevertDebits(
 						id: proposal.id,
 						subSolver: proposal.subSolver,
 						orderUid: proposal.orderUid,
-						amount: amount.toString(),
+						amount: landedDebit.collectedAmount.toString(),
+						requestedAmount: landedDebit.requestedAmount.toString(),
+						shortfall: landedDebit.shortfall.toString(),
 						tx: penaltyTxHash,
 					},
 					"revert debit landed",
@@ -280,7 +314,9 @@ export async function runNonSettlementDebits(
 					proposalId: penalty.proposalId,
 					subSolver: penalty.subSolver,
 					orderUid: penalty.orderUid,
-					amount: penalty.amount,
+					amount: landed.collectedAmount,
+					requestedAmount: landed.requestedAmount,
+					shortfall: landed.shortfall,
 					penaltyTxHash: landed.hash,
 				},
 			});
@@ -290,7 +326,9 @@ export async function runNonSettlementDebits(
 					proposalId: penalty.proposalId,
 					subSolver: penalty.subSolver,
 					orderUid: penalty.orderUid,
-					amount: penalty.amount.toString(),
+					amount: landed.collectedAmount.toString(),
+					requestedAmount: landed.requestedAmount.toString(),
+					shortfall: landed.shortfall.toString(),
 					tx: landed.hash,
 				},
 				"non-settlement debit landed",
@@ -304,6 +342,41 @@ export async function runNonSettlementDebits(
 	}
 }
 
+async function finalizeBufferDebit(
+	config: PenaltyWorkerConfig,
+	subSolver: Address,
+	entryIds: number[],
+	landed: LandedDebit,
+): Promise<void> {
+	await store.finalizeBufferEntries(config.db, subSolver, entryIds, landed.hash);
+	if (!(await store.completeDebitOperation(config.db, landed.operationId, landed.owner))) {
+		throw new Error("Debit operation lease changed before buffer finalization");
+	}
+	config.onAuditEvent({
+		occurredAt: new Date(),
+		kind: {
+			type: "bufferDebited",
+			subSolver,
+			amount: landed.collectedAmount,
+			requestedAmount: landed.requestedAmount,
+			shortfall: landed.shortfall,
+			clearTxHash: landed.hash,
+			entryCount: entryIds.length,
+		},
+	});
+	config.logger.info(
+		{
+			subSolver,
+			amount: landed.collectedAmount.toString(),
+			requestedAmount: landed.requestedAmount.toString(),
+			shortfall: landed.shortfall.toString(),
+			entryCount: entryIds.length,
+			tx: landed.hash,
+		},
+		"buffer balance slashed",
+	);
+}
+
 /**
  * Processes buffer accounting for settled proposals with aggressive slippage
  * (minBuyAmount < quoteBuyAmount).
@@ -311,8 +384,8 @@ export async function runNonSettlementDebits(
  * Step 1: Record a ledger entry per proposal (signed: positive = under-delivery,
  *         negative = over-delivery credit).
  * Step 2: For each subsolver with uncleared entries, check if the outstanding
- *         balance exceeds MIN_COLLATERAL / 5. If so, slash the full balance from escrow and
- *         mark all entries cleared.
+ *         balance exceeds MIN_COLLATERAL / 5. If so, request the full outstanding balance
+ *         and close the batch after collection, with any shortfall absorbed by BYOS.
  *
  * Over-delivery credits offset future shortfalls but are never paid out.
  *
@@ -323,7 +396,7 @@ export async function runBufferDebits(
 	config: PenaltyWorkerConfig,
 	attempts: Map<number, number>,
 ): Promise<void> {
-	const { db, operator, minCollateral, onAuditEvent, logger } = config;
+	const { db, operator, minCollateral, logger } = config;
 
 	// Step 1: Snapshot settled proposals with loose slippage that have
 	// no ledger entry yet.
@@ -438,8 +511,7 @@ export async function runBufferDebits(
 			operation.reason,
 		);
 		if (landedDebit) {
-			await store.finalizeBufferEntries(db, batch.subSolver, batch.entryIds, landedDebit.hash);
-			await store.completeDebitOperation(db, landedDebit.operationId, landedDebit.owner);
+			await finalizeBufferDebit(config, batch.subSolver, batch.entryIds, landedDebit);
 		}
 	}
 
@@ -473,9 +545,8 @@ export async function runBufferDebits(
 		});
 
 		// (a) Mark this precise batch in-flight before the chain call.
-		let entryCount: number;
 		try {
-			entryCount = await store.markBufferEntriesInFlight(db, subSolver, entryIds);
+			await store.markBufferEntriesInFlight(db, subSolver, entryIds);
 		} catch (e) {
 			logger.error({ err: e, subSolver }, "buffer: failed to mark entries in-flight");
 			continue;
@@ -489,8 +560,7 @@ export async function runBufferDebits(
 
 		// (c) Finalize with the real tx hash
 		try {
-			await store.finalizeBufferEntries(db, subSolver, entryIds, clearTxHash);
-			await store.completeDebitOperation(db, landedDebit.operationId, landedDebit.owner);
+			await finalizeBufferDebit(config, subSolver, entryIds, landedDebit);
 		} catch (e) {
 			// The debit landed but finalize failed. Entries remain in-flight
 			// (cleared=true, clear_tx_hash=NULL) — they will NOT be re-debited
@@ -500,23 +570,6 @@ export async function runBufferDebits(
 				{ err: e, subSolver, tx: clearTxHash },
 				"buffer debit landed but finalize failed; entries are in-flight, no double-charge risk",
 			);
-			continue;
 		}
-
-		onAuditEvent({
-			occurredAt: new Date(),
-			kind: {
-				type: "bufferDebited",
-				subSolver,
-				amount: balance,
-				clearTxHash,
-				entryCount,
-			},
-		});
-
-		logger.info(
-			{ subSolver, balance: balance.toString(), entryCount, tx: clearTxHash },
-			"buffer balance slashed",
-		);
 	}
 }

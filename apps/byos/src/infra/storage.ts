@@ -13,6 +13,7 @@ import {
 } from "../db/schema.js";
 import type { AuditEvent } from "../domain/audit.js";
 import { nativeSellValue } from "../domain/collateral.js";
+import type { DebitCollection } from "../domain/penalty.js";
 import type { Proposal, SettlementOutcome } from "../domain/proposal.js";
 import type { Candidate } from "./candidate-store.js";
 import {
@@ -74,6 +75,8 @@ export interface DebitOperation {
 	sourceId: string;
 	subSolver: Address;
 	amount: bigint;
+	collectedAmount: bigint | null;
+	shortfall: bigint | null;
 	reason: Hex;
 	status: string;
 	rawTransaction: Hex | null;
@@ -92,6 +95,8 @@ function rowToDebitOperation(row: typeof debitOperations.$inferSelect): DebitOpe
 		sourceId: row.sourceId,
 		subSolver: row.subSolver as Address,
 		amount: BigInt(row.amount),
+		collectedAmount: row.collectedAmount === null ? null : BigInt(row.collectedAmount),
+		shortfall: row.shortfall === null ? null : BigInt(row.shortfall),
 		reason: row.reason as Hex,
 		status: row.status,
 		rawTransaction: (row.rawTransaction as Hex) ?? null,
@@ -122,6 +127,25 @@ export async function persistSignedDebit(
 				sql`${debitOperations.rawTransaction} IS NULL`,
 			),
 		)
+		.returning({ id: debitOperations.id });
+	return row !== undefined;
+}
+
+/** Persist receipt evidence before finalizing its source or emitting financial events. */
+export async function recordDebitCollection(
+	db: Db,
+	id: number,
+	owner: string,
+	collection: DebitCollection,
+): Promise<boolean> {
+	const [row] = await db
+		.update(debitOperations)
+		.set({
+			collectedAmount: collection.collectedAmount.toString(),
+			shortfall: collection.shortfall.toString(),
+			updatedAt: sql`now()`,
+		})
+		.where(and(eq(debitOperations.id, id), eq(debitOperations.leaseOwner, owner)))
 		.returning({ id: debitOperations.id });
 	return row !== undefined;
 }
@@ -705,6 +729,7 @@ export async function recordPenalty(
 	proposal: Proposal,
 	amount: bigint,
 	penaltyTxHash: Hex,
+	collection?: { requestedAmount: bigint; shortfall: bigint },
 ): Promise<{ auditEvent: AuditEvent } | StoreError> {
 	// settleFailed live rows are deleted immediately; update proposals_log instead.
 	// Guard on penalty_tx_hash IS NULL for idempotency — a debit that landed but
@@ -743,6 +768,7 @@ export async function recordPenalty(
 			subSolver: proposal.subSolver,
 			orderUid: proposal.orderUid,
 			amount,
+			...collection,
 			settlementTxHash: proposal.settlementTxHash,
 			penaltyTxHash,
 		},

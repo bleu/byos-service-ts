@@ -6,6 +6,8 @@
 	"devDependencies": {
 		"@byos/common": "workspace:*",
 		"@types/node": "^22.0.0",
+		"drizzle-orm": "^0.40.0",
+		"pino": "^9.0.0",
 		"typescript": "^5.8.0",
 		"viem": "^2.0.0",
 		"vitest": "^3.0.0"

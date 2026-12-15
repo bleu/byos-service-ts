@@ -4,7 +4,12 @@ import type { Address, Hex } from "viem";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { TestContext } from "../../../../test/setup.js";
 import { createTestDb } from "../../../../test/setup.js";
-import { bufferEntries, proposalsLog, settlementAttempts } from "../../../db/schema.js";
+import {
+	bufferEntries,
+	debitOperations,
+	proposalsLog,
+	settlementAttempts,
+} from "../../../db/schema.js";
 import type { AuditEvent } from "../../../domain/audit.js";
 import type { DebitEscrow } from "../../../domain/penalty.js";
 import type { Candidate } from "../../candidate-store.js";
@@ -109,12 +114,14 @@ function durableTestOperator(operator: LegacyDebitEscrow): DebitEscrow {
 	const hash = operator.testDebitHash ?? PENALTY_TX;
 	const rawTransaction = `0x${"ab".repeat(96)}` as Hex;
 	let landed = false;
+	let collectedAmount = 0n;
 
 	return {
 		settlementCost: operator.settlementCost,
 		readExecutedDelta: operator.readExecutedDelta,
 		async signDebit(subSolver, amount, reason) {
 			await operator.debit(subSolver, amount, reason);
+			collectedAmount = amount;
 			landed = true;
 			return { rawTransaction, hash };
 		},
@@ -122,12 +129,147 @@ function durableTestOperator(operator: LegacyDebitEscrow): DebitEscrow {
 			return hash;
 		},
 		async debitOutcome() {
-			return landed ? "succeeded" : null;
+			return landed ? { status: "succeeded", collectedAmount, shortfall: 0n } : null;
 		},
 	};
 }
 
+/** Model signing, broadcast, and confirmation separately; signing cannot collect funds. */
+function collectionOperator(collectedAmount: bigint) {
+	const rawTransaction = `0x${"ac".repeat(96)}` as Hex;
+	let requestedAmount = 0n;
+	let broadcast = false;
+	return {
+		settlementCost: async () => 500n,
+		readExecutedDelta: async (_hash: Hex) => 0n,
+		signDebit: vi.fn(async (_subSolver: Address, amount: bigint, _reason: Hex) => {
+			requestedAmount = amount;
+			return { rawTransaction, hash: PENALTY_TX };
+		}),
+		broadcastSignedDebit: vi.fn(async (bytes: Hex) => {
+			expect(bytes).toBe(rawTransaction);
+			broadcast = true;
+			return PENALTY_TX;
+		}),
+		debitOutcome: vi.fn(async (_hash: Hex, _expected: { subSolver: Address; reason: Hex }) =>
+			broadcast
+				? {
+						status: "succeeded" as const,
+						collectedAmount,
+						shortfall: requestedAmount - collectedAmount,
+					}
+				: null,
+		),
+	} satisfies DebitEscrow;
+}
+
 describe("revert debits", () => {
+	it.each([100n, 0n])(
+		"records a revert collection of %s once without carrying debt",
+		async (collected) => {
+			const { id } = await settleFailedProposal();
+			const requested = C_L + 500n;
+			const events: AuditEvent[] = [];
+			const operator = collectionOperator(collected);
+			const worker = config(operator, events);
+			await runRevertDebits(worker, new Map());
+			await runRevertDebits(worker, new Map());
+			expect(operator.signDebit).toHaveBeenCalledExactlyOnceWith(
+				SUB_SOLVER,
+				requested,
+				expect.any(String),
+			);
+			expect(operator.broadcastSignedDebit).toHaveBeenCalledTimes(1);
+			await expect(operator.debitOutcome.mock.results[0]?.value).resolves.toBeNull();
+			const relevant = events.filter(
+				(e) => e.kind.type === "penalized" && e.kind.proposalId === id,
+			);
+			expect(relevant).toHaveLength(1);
+			expect(relevant[0]?.kind).toMatchObject({
+				amount: collected,
+				requestedAmount: requested,
+				shortfall: requested - collected,
+			});
+			const [operation] = await ctx.db
+				.select()
+				.from(debitOperations)
+				.where(eq(debitOperations.sourceId, `proposal:${id}`));
+			expect(operation).toMatchObject({
+				status: "completed",
+				amount: requested.toString(),
+				collectedAmount: collected.toString(),
+				shortfall: (requested - collected).toString(),
+			});
+		},
+	);
+
+	it.each(["database error", "lost lease"])(
+		"recovers the same debit after collection persistence fails: %s",
+		async (failure) => {
+			const { id } = await settleFailedProposal();
+			const requested = C_L + 500n;
+			const events: AuditEvent[] = [];
+			const operator = collectionOperator(100n);
+			const worker = config(operator, events);
+			const persist = vi.spyOn(store, "recordDebitCollection");
+			if (failure === "database error") persist.mockRejectedValueOnce(new Error("DB unavailable"));
+			else persist.mockResolvedValueOnce(false);
+			try {
+				await runRevertDebits(worker, new Map());
+			} finally {
+				persist.mockRestore();
+			}
+			const [pending] = await ctx.db
+				.select()
+				.from(debitOperations)
+				.where(eq(debitOperations.sourceId, `proposal:${id}`));
+			expect(pending).toMatchObject({
+				status: failure === "database error" ? "pending" : "broadcasting",
+				amount: requested.toString(),
+				collectedAmount: null,
+				shortfall: null,
+				transactionHash: PENALTY_TX,
+			});
+			expect(pending!.rawTransaction).not.toBeNull();
+			expect((await store.getIncludingLog(ctx.db, id))?.penaltyTxHash).toBeNull();
+			expect(events).toHaveLength(0);
+			await ctx.db
+				.update(debitOperations)
+				.set({ leaseExpiresAt: new Date(0) })
+				.where(eq(debitOperations.id, pending!.id));
+			// A successor must preserve the frozen liability even if current pricing changed.
+			const successor = {
+				...worker,
+				workerId: "successor",
+				operator: { ...operator, settlementCost: async () => 999n },
+			};
+			await runRevertDebits(successor, new Map());
+			await runRevertDebits(successor, new Map());
+			expect(operator.signDebit).toHaveBeenCalledTimes(1);
+			expect(operator.broadcastSignedDebit).toHaveBeenCalledTimes(1);
+			const [completed] = await ctx.db
+				.select()
+				.from(debitOperations)
+				.where(eq(debitOperations.id, pending!.id));
+			expect(completed).toMatchObject({
+				status: "completed",
+				amount: requested.toString(),
+				collectedAmount: "100",
+				shortfall: (requested - 100n).toString(),
+				rawTransaction: pending!.rawTransaction,
+				transactionHash: pending!.transactionHash,
+			});
+			expect(events).toHaveLength(1);
+			expect(events[0]?.kind).toMatchObject({
+				type: "penalized",
+				proposalId: id,
+				amount: 100n,
+				requestedAmount: requested,
+				shortfall: requested - 100n,
+			});
+		},
+	);
+
 	it("a successor claims an expired lease and broadcasts persisted debit bytes without signing", async () => {
 		const { id, tx } = await settleFailedProposal();
 		const raw = `0x${"12".repeat(96)}` as Hex;
@@ -159,7 +301,7 @@ describe("revert debits", () => {
 				return debitHash;
 			},
 			async debitOutcome() {
-				return landed ? "succeeded" : null;
+				return landed ? { status: "succeeded", collectedAmount: 500n + C_L, shortfall: 0n } : null;
 			},
 			async readExecutedDelta() {
 				throw new Error("not used");
@@ -422,6 +564,49 @@ describe("non-settlement debits", () => {
 		return candidate.id;
 	}
 
+	it.each([1n, 0n])(
+		"records a non-settlement collection of %s without reducing liability",
+		async (collected) => {
+			const id = await queuedPenalty();
+			const requested = C_L + 25_000n * BigInt(BASE_SOLUTION_PRICES.auctionGasPrice);
+			const events: AuditEvent[] = [];
+			const operator = collectionOperator(collected);
+			const worker = config(operator, events);
+			await runNonSettlementDebits(worker, new Map());
+			await runNonSettlementDebits(worker, new Map());
+			expect(operator.signDebit).toHaveBeenCalledExactlyOnceWith(
+				SUB_SOLVER,
+				requested,
+				expect.any(String),
+			);
+			expect(operator.broadcastSignedDebit).toHaveBeenCalledTimes(1);
+			const [attempt] = await ctx.db
+				.select()
+				.from(settlementAttempts)
+				.where(eq(settlementAttempts.proposalId, id));
+			const [operation] = await ctx.db
+				.select()
+				.from(debitOperations)
+				.where(eq(debitOperations.sourceId, `attempt:${attempt!.id}`));
+			expect(operation).toMatchObject({
+				status: "completed",
+				amount: requested.toString(),
+				collectedAmount: collected.toString(),
+				shortfall: (requested - collected).toString(),
+			});
+			const relevant = events.filter(
+				(e) => e.kind.type === "nonSettlementDebited" && e.kind.proposalId === id,
+			);
+			expect(relevant).toHaveLength(1);
+			expect(relevant[0]?.kind).toMatchObject({
+				amount: collected,
+				requestedAmount: requested,
+				shortfall: requested - collected,
+			});
+			expect(attempt).toMatchObject({ status: "debited", amount: requested.toString() });
+		},
+	);
+
 	it("debits a queued penalty at c_l plus the cancellation gas allowance exactly once", async () => {
 		const proposalId = await queuedPenalty();
 		const calls: bigint[] = [];
@@ -526,6 +711,107 @@ describe("buffer debits", () => {
 			},
 		};
 	}
+
+	it.each([100n, 0n])(
+		"recovers a buffer collection of %s without clearing new entries or carrying debt",
+		async (collected) => {
+			const subSolver =
+				`0xdead0000000000000000000000000000000000${collected === 0n ? "98" : "99"}` as Address;
+			const requested = ETHER / 10n;
+			const first = await settledBufferProposal(ETHER, ETHER / 2n, ETHER.toString(), subSolver);
+			const second = await settledBufferProposal(ETHER, ETHER / 2n, ETHER.toString(), subSolver);
+			const deltas = new Map([
+				[first.tx, ETHER - (requested * 6n) / 10n],
+				[second.tx, ETHER - (requested * 4n) / 10n],
+			]);
+			const events: AuditEvent[] = [];
+			const operator = collectionOperator(collected);
+			operator.readExecutedDelta = async (hash) => {
+				const delta = deltas.get(hash);
+				if (delta === undefined) throw new Error(`No delivery for ${hash}`);
+				return delta;
+			};
+			const worker = config(operator, events);
+			const finalize = vi
+				.spyOn(store, "finalizeBufferEntries")
+				.mockRejectedValueOnce(new Error("DB unavailable"));
+			try {
+				await runBufferDebits(worker, new Map());
+			} finally {
+				finalize.mockRestore();
+			}
+			expect(events).toHaveLength(0);
+			expect(await store.outstandingBufferBalance(ctx.db, subSolver)).toBe(0n);
+			const [pending] = await ctx.db
+				.select()
+				.from(debitOperations)
+				.where(eq(debitOperations.subSolver, subSolver));
+			expect(pending).toMatchObject({
+				status: "broadcasting",
+				amount: requested.toString(),
+				collectedAmount: collected.toString(),
+				shortfall: (requested - collected).toString(),
+			});
+			const inFlight = await ctx.db
+				.select()
+				.from(bufferEntries)
+				.where(eq(bufferEntries.subSolver, subSolver));
+			expect(inFlight).toHaveLength(2);
+			for (const entry of inFlight)
+				expect(entry).toMatchObject({ cleared: true, clearTxHash: null });
+			// This entry arrives while the old batch awaits recovery and must stay outstanding.
+			const later = await settledBufferProposal(1000n, 900n, ETHER.toString(), subSolver);
+			deltas.set(later.tx, 999n);
+			await ctx.db
+				.update(debitOperations)
+				.set({ leaseExpiresAt: new Date(0) })
+				.where(eq(debitOperations.id, pending!.id));
+			const successor = { ...worker, workerId: "successor" };
+			await runBufferDebits(successor, new Map());
+			await runBufferDebits(successor, new Map());
+			expect(operator.signDebit).toHaveBeenCalledExactlyOnceWith(
+				subSolver,
+				requested,
+				expect.any(String),
+			);
+			expect(operator.broadcastSignedDebit).toHaveBeenCalledTimes(1);
+			expect(events).toHaveLength(1);
+			expect(events[0]?.kind).toMatchObject({
+				type: "bufferDebited",
+				subSolver,
+				amount: collected,
+				requestedAmount: requested,
+				shortfall: requested - collected,
+				entryCount: 2,
+			});
+			const entries = await ctx.db
+				.select()
+				.from(bufferEntries)
+				.where(eq(bufferEntries.subSolver, subSolver));
+			expect(entries).toHaveLength(3);
+			for (const id of [first.id, second.id])
+				expect(entries.find((entry) => entry.proposalId === id)).toMatchObject({
+					cleared: true,
+					clearTxHash: PENALTY_TX,
+				});
+			expect(entries.find((entry) => entry.proposalId === later.id)).toMatchObject({
+				cleared: false,
+				clearTxHash: null,
+				nativeTokenAmount: "1",
+			});
+			const [operation] = await ctx.db
+				.select()
+				.from(debitOperations)
+				.where(eq(debitOperations.id, pending!.id));
+			expect(operation).toMatchObject({
+				status: "completed",
+				amount: requested.toString(),
+				collectedAmount: collected.toString(),
+				shortfall: (requested - collected).toString(),
+			});
+			expect(await store.outstandingBufferBalance(ctx.db, subSolver)).toBe(1n);
+		},
+	);
 
 	it("records a buffer entry for a settled proposal with under-delivery", async () => {
 		const maxBuy = 1000n;
@@ -710,7 +996,9 @@ describe("buffer debits", () => {
 				return CLEAR_TX;
 			},
 			async debitOutcome() {
-				return landed ? "succeeded" : null;
+				return landed
+					? { status: "succeeded", collectedAmount: maxBuy - delivered, shortfall: 0n }
+					: null;
 			},
 			async readExecutedDelta(txHash) {
 				if (txHash.toLowerCase() === tx.toLowerCase()) return delivered;
@@ -866,7 +1154,8 @@ describe("pending penalty debit after loss", () => {
 				broadcastSignedDebit: async () => {
 					return PENALTY_TX;
 				},
-				debitOutcome: async () => (landed ? "succeeded" : null),
+				debitOutcome: async () =>
+					landed ? { status: "succeeded", collectedAmount: 0n, shortfall: 0n } : null,
 			};
 			const worker = { ...config(operator), db: isolated.db };
 			await runNonSettlementDebits(worker, new Map());

@@ -39,6 +39,12 @@ export async function buildNotification(
 				`Subsolver: ${slackAddress(kind.subSolver, ctx)}\n` +
 					`Order: ${slackOrderUid(kind.orderUid, ctx)}\n` +
 					`Amount: ${slackAmount(kind.amount, ctx)}\n` +
+					(kind.requestedAmount !== undefined
+						? `Requested: ${slackAmount(kind.requestedAmount, ctx)}\n`
+						: "") +
+					(kind.shortfall !== undefined
+						? `Shortfall absorbed by BYOS: ${slackAmount(kind.shortfall, ctx)}\n`
+						: "") +
 					`Penalty tx: ${slackTx(kind.penaltyTxHash, ctx)}`,
 			);
 		case "nonSettlementDebited":
@@ -48,6 +54,12 @@ export async function buildNotification(
 				`Subsolver: ${slackAddress(kind.subSolver, ctx)}\n` +
 					`Order: ${slackOrderUid(kind.orderUid, ctx)}\n` +
 					`Amount: ${slackAmount(kind.amount, ctx)}\n` +
+					(kind.requestedAmount !== undefined
+						? `Requested: ${slackAmount(kind.requestedAmount, ctx)}\n`
+						: "") +
+					(kind.shortfall !== undefined
+						? `Shortfall absorbed by BYOS: ${slackAmount(kind.shortfall, ctx)}\n`
+						: "") +
 					`Penalty tx: ${slackTx(kind.penaltyTxHash, ctx)}`,
 			);
 		case "bufferDebited":
@@ -56,6 +68,12 @@ export async function buildNotification(
 				"💸 BYOS buffer debited",
 				`Subsolver: ${slackAddress(kind.subSolver, ctx)}\n` +
 					`Amount: ${slackAmount(kind.amount, ctx)}\n` +
+					(kind.requestedAmount !== undefined
+						? `Requested: ${slackAmount(kind.requestedAmount, ctx)}\n`
+						: "") +
+					(kind.shortfall !== undefined
+						? `Shortfall absorbed by BYOS: ${slackAmount(kind.shortfall, ctx)}\n`
+						: "") +
 					`Entries cleared: ${kind.entryCount}\n` +
 					`Tx: ${slackTx(kind.clearTxHash, ctx)}`,
 			);

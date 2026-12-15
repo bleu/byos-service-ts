@@ -59,6 +59,7 @@ export const EscrowAbi = [
 		inputs: [
 			{ name: "_subSolver", type: "address", indexed: true },
 			{ name: "_amount", type: "uint256", indexed: false },
+			{ name: "_shortfall", type: "uint256", indexed: false },
 			{ name: "_reason", type: "bytes32", indexed: false },
 		],
 	},
