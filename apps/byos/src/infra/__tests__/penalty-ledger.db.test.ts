@@ -21,27 +21,25 @@ const reason = `0x${"44".repeat(32)}` as Hex;
 let id = 100;
 async function liability(address: Address, amount: bigint) {
 	const proposalId = id++;
-	await ctx.db
-		.insert(proposalsLog)
-		.values({
-			id: proposalId,
-			subSolver: address,
-			orderUid: `0x${proposalId.toString(16).padStart(112, "0")}`,
-			orderUidHash: reason,
-			sellAmount: "1",
-			minBuyAmount: "1",
-			quoteBuyAmount: "1",
-			sellToken: address,
-			buyToken: address,
-			interactions: [],
-			interactionsHash: reason,
-			validUntil: "9999999999",
-			nonce: String(proposalId),
-			signature: "0xab",
-			status: "settleFailed",
-			rejectionReason: "SettlementReverted",
-			settlementTxHash: reason,
-		});
+	await ctx.db.insert(proposalsLog).values({
+		id: proposalId,
+		subSolver: address,
+		orderUid: `0x${proposalId.toString(16).padStart(112, "0")}`,
+		orderUidHash: reason,
+		sellAmount: "1",
+		minBuyAmount: "1",
+		quoteBuyAmount: "1",
+		sellToken: address,
+		buyToken: address,
+		interactions: [],
+		interactionsHash: reason,
+		validUntil: "9999999999",
+		nonce: String(proposalId),
+		signature: "0xab",
+		status: "settleFailed",
+		rejectionReason: "SettlementReverted",
+		settlementTxHash: reason,
+	});
 	await accumulatePenalty(
 		ctx.db,
 		{
