@@ -36,6 +36,7 @@ describe("simulation state overrides", () => {
 				sellAmount: 1_000_000n,
 				minBuyAmount: 990_000n,
 				quoteBuyAmount: 990_000n,
+				gasLimit: 1_000_000n,
 				validUntil: 1_700_000_000n,
 				nonce: 1n,
 			},

@@ -204,7 +204,7 @@ paths:
       summary: Get one of the caller's proposals.
       description: |
         Returns the full proposal: amounts, tokens, interactions, status, and
-        all post-validation fields (`gasUsed`, `trampoline`,
+        all post-validation fields (`gasUsed`, `estimatedGas`, `trampoline`,
         `simulationFailureParams`, `settlementTxHash`, etc.).
 
         Archived proposals rejected before simulation retain their metadata,
@@ -759,6 +759,7 @@ components:
         - sellAmount
         - minBuyAmount
         - quoteBuyAmount
+        - gasLimit
         - interactions
         - validUntil
         - nonce
@@ -785,6 +786,11 @@ components:
           description: Minimum buy-token amount the proposal must deliver on-chain.
           allOf:
             - $ref: "#/components/schemas/U256"
+        gasLimit:
+          type: string
+          pattern: '^[0-9]+$'
+          description: Signed maximum measured execute-body gas. Positive uint256 on submission; null only for historical responses. Excludes the final check/event and surrounding settlement.
+          example: '1000000'
         quoteBuyAmount:
           description: |
             The orderbook quote amount at submission time, used for buffer
@@ -829,6 +835,16 @@ components:
             proposal has been simulated (status `candidate` or later).
           allOf:
             - $ref: "#/components/schemas/U256"
+        estimatedGas:
+          description: |
+            Raw simulated transaction gas plus signed gasLimit minus simulated
+            Executed.gasUsed. Used for pricing and collateral with an additional
+            30000 gas buffer. Preserves expected simulation refunds. Null for
+            historical proposals or proposals not yet simulated.
+          type: string
+          nullable: true
+          pattern: "^[0-9]+$"
+          example: "1100000"
         trampoline:
           description: |
             The Trampoline contract address used in the simulation. Present
@@ -910,6 +926,7 @@ components:
         - sellAmount
         - minBuyAmount
         - quoteBuyAmount
+        - gasLimit
         - validUntil
         - status
         - createdAt
@@ -929,6 +946,12 @@ components:
           $ref: "#/components/schemas/U256"
         minBuyAmount:
           $ref: "#/components/schemas/U256"
+        gasLimit:
+          type: string
+          nullable: true
+          pattern: '^[0-9]+$'
+          description: Signed maximum measured execute-body gas. Positive uint256 on submission; null only for historical responses. Excludes the final check/event and surrounding settlement.
+          example: '1000000'
         quoteBuyAmount:
           $ref: "#/components/schemas/U256"
         validUntil:
@@ -955,6 +978,16 @@ components:
             the proposal has been simulated.
           allOf:
             - $ref: "#/components/schemas/U256"
+        estimatedGas:
+          description: |
+            Raw simulated transaction gas plus signed gasLimit minus simulated
+            Executed.gasUsed. Used for pricing and collateral with an additional
+            30000 gas buffer. Preserves expected simulation refunds. Null for
+            historical proposals or proposals not yet simulated.
+          type: string
+          nullable: true
+          pattern: "^[0-9]+$"
+          example: "1100000"
         trampoline:
           description: |
             The Trampoline contract address used in the simulation. Only

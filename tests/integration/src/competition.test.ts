@@ -86,6 +86,7 @@ async function seedSimulatedProposal(nonce: bigint, orderUid: `0x${string}`): Pr
 		sellAmount: 10n ** 18n,
 		minBuyAmount: 2n * 10n ** 18n,
 		quoteBuyAmount: 2n * 10n ** 18n,
+		gasLimit: 1_000_000n,
 	});
 	const { id } = await response.json();
 	return id;
@@ -120,6 +121,7 @@ async function seedSimulatedProposalOther(nonce: bigint, orderUid: `0x${string}`
 		sellAmount,
 		minBuyAmount,
 		quoteBuyAmount,
+		gasLimit: 1_000_000n,
 		validUntil,
 		nonce,
 	};
@@ -132,6 +134,7 @@ async function seedSimulatedProposalOther(nonce: bigint, orderUid: `0x${string}`
 		sellAmount: sellAmount.toString(),
 		minBuyAmount: minBuyAmount.toString(),
 		quoteBuyAmount: quoteBuyAmount.toString(),
+		gasLimit: "1000000",
 		interactions: interactions.map((i) => ({
 			target: i.target,
 			value: i.value.toString(),

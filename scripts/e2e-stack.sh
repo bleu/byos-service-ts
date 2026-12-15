@@ -63,6 +63,10 @@ compose() {
 # to .env.e2e. Requires anvil + cast (install via foundryup).
 bake_byos_contracts() {
   echo "Baking BYOS contracts into Anvil state..."
+  # The outer Escrow artifact embeds this generation's factory and Trampoline.
+  # Keep the disposable offline fixture on the same bytecode as on-chain tests.
+  cp "$REPO_ROOT/tests/onchain/artifacts/Escrow.json" \
+    "$REPO_ROOT/offline-mode/scripts/byos/artifacts/Escrow.json"
   local output
   output=$("$REPO_ROOT/offline-mode/scripts/byos/deploy-byos-contracts.sh" 2>&1)
   echo "$output"

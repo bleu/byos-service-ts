@@ -98,9 +98,11 @@ async function seedSimulatedProposal(
 		sellAmount: 10n ** 18n,
 		minBuyAmount: buyAmount,
 		quoteBuyAmount: buyAmount,
+		gasLimit: 1_000_000n,
 		sellToken: SELL_TOKEN as Address,
 		buyToken: BUY_TOKEN as Address,
 		gasUsed: 150_000n,
+		estimatedGas: 150_000n,
 		trampoline: "0x0000000000000000000000000000000000001234" as Address,
 		simulationBuyAmount: buyAmount,
 		status: "submitted",
@@ -127,7 +129,12 @@ describe("/solve", () => {
 						throw new Error("expected simulation");
 					return {
 						kind: "accept",
-						simulation: { ...verdict.simulation, simulationParams: params },
+						simulation: {
+							...verdict.simulation,
+							gasUsed: 200_000n,
+							estimatedGas: 1_100_000n,
+							simulationParams: params,
+						},
 					};
 				},
 			},
@@ -142,6 +149,7 @@ describe("/solve", () => {
 					sellAmount: 10n ** 18n,
 					minBuyAmount: quote,
 					quoteBuyAmount: quote,
+					gasLimit: 1_000_000n,
 				});
 				expect(response.status).toBe(200);
 				return (await response.json()).id as number;
@@ -180,6 +188,8 @@ describe("/solve", () => {
 				orderUid: uid,
 				status: "settleFailed",
 				settlementTxHash: txHash,
+				gasUsed: "200000",
+				estimatedGas: "1100000",
 				simulationFailureParams: params,
 			});
 		} finally {
@@ -314,6 +324,7 @@ describe("same-sub-solver alternatives", () => {
 						simulation: {
 							...verdict.simulation,
 							gasUsed: proposal.nonce === 7000n ? 100_000n : 200_000n,
+							estimatedGas: proposal.nonce === 7000n ? 100_000n : 200_000n,
 							simulationBuyAmount: proposal.nonce === 7000n ? 11n * 10n ** 17n : 2n * 10n ** 18n,
 						},
 					};
@@ -336,6 +347,7 @@ describe("same-sub-solver alternatives", () => {
 					sellAmount: 10n ** 18n,
 					minBuyAmount: 10n ** 18n,
 					quoteBuyAmount: amount * 10n ** 18n,
+					gasLimit: 1_000_000n,
 				});
 				if (nonce === 7002n) {
 					expect(response.status).toBe(400);
@@ -380,6 +392,7 @@ describe("same-sub-solver alternatives", () => {
 					sellAmount: 10n ** 18n,
 					minBuyAmount: 2n * 10n ** 18n,
 					quoteBuyAmount: 2n * 10n ** 18n,
+					gasLimit: 1_000_000n,
 				});
 				ids.push((await response.json()).id);
 			}

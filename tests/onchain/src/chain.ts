@@ -275,6 +275,7 @@ async function deployEscrow(
 	// Encode constructor arguments matching the Rust fixture:
 	//   _adminTransferDelay: 2 days (in seconds)
 	//   _admin, _operator, _submitters, _cooldownPeriod: 1 day
+	//   _transferCooldownPeriod: 12 hours
 	//   _settlement: GPV2_SETTLEMENT
 	//   _name: "BYOS Escrow", _symbol: "BYOS"
 	const constructorArgs = encodeAbiParameters(
@@ -283,6 +284,7 @@ async function deployEscrow(
 			{ type: "address" },
 			{ type: "address" },
 			{ type: "address[]" },
+			{ type: "uint256" },
 			{ type: "uint256" },
 			{ type: "address" },
 			{ type: "string" },
@@ -294,6 +296,7 @@ async function deployEscrow(
 			roles.operator,
 			roles.submitters,
 			BigInt(24 * 60 * 60), // _cooldownPeriod
+			BigInt(12 * 60 * 60), // _transferCooldownPeriod
 			GPV2_SETTLEMENT,
 			"BYOS Escrow",
 			"BYOS",

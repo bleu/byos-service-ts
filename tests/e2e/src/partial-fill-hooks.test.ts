@@ -158,6 +158,7 @@ describe("partial fill with hooks", () => {
 				sellAmount: fillAmount,
 				minBuyAmount,
 				quoteBuyAmount: expectedBuyAmount,
+				gasLimit: 1_000_000n,
 				interactions,
 			},
 			90_000,

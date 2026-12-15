@@ -98,6 +98,7 @@ async function seedActive(
 		sellAmount,
 		minBuyAmount,
 		quoteBuyAmount: minBuyAmount,
+		gasLimit: 1_000_000n,
 		gasUsed,
 		trampoline: "0x0000000000000000000000000000000000000000" as Address,
 		auctionId,
@@ -235,7 +236,9 @@ describe("/solve economics", () => {
 			sellAmount: 1_000_000_000n,
 			minBuyAmount: 1_000_000_000n,
 			quoteBuyAmount: 1_000_000_000n,
+			gasLimit: 1_000_000n,
 			gasUsed: null,
+			estimatedGas: null,
 			trampoline: "0x0000000000000000000000000000000000000000" as Address,
 		});
 
@@ -326,11 +329,13 @@ describe("/solve economics", () => {
 		await seedProposal(app.ctx.db, {
 			orderUid: u,
 			gasUsed: 200_000n,
+			estimatedGas: 200_000n,
 			trampoline: "0x0000000000000000000000000000000000000000" as Address,
 			status: "submitted",
 			sellAmount: 1_000n,
 			minBuyAmount: 950n,
 			quoteBuyAmount: 950n,
+			gasLimit: 1_000_000n,
 		});
 
 		const auction = auctionJson(u, "sell", "1000", "900", "0");
@@ -351,7 +356,9 @@ describe("/solve economics", () => {
 			sellAmount: 2_000n,
 			minBuyAmount: 1_900n,
 			quoteBuyAmount: 1_900n,
+			gasLimit: 1_000_000n,
 			gasUsed: 200_000n,
+			estimatedGas: 200_000n,
 			trampoline: TRAMPOLINE,
 		});
 
@@ -404,7 +411,9 @@ describe("/solve economics", () => {
 			sellAmount: 1_000n,
 			minBuyAmount: 950n,
 			quoteBuyAmount: 950n,
+			gasLimit: 1_000_000n,
 			gasUsed: 200_000n,
+			estimatedGas: 200_000n,
 			trampoline: TRAMPOLINE,
 			interactions: route,
 			signature,
@@ -427,6 +436,7 @@ describe("/solve economics", () => {
 				sellAmount: 1_000n,
 				minBuyAmount: 950n,
 				quoteBuyAmount: 950n,
+				gasLimit: 1_000_000n,
 				validUntil: 2n ** 40n,
 				nonce: 999n,
 			},
@@ -455,11 +465,88 @@ describe("/solve economics", () => {
 			sellAmount: 1_000n,
 			minBuyAmount: 950n,
 			quoteBuyAmount: 950n,
+			gasLimit: 1_000_000n,
 			gasUsed: 200_000n,
+			estimatedGas: 200_000n,
 			trampoline: null,
 		});
 
 		const { solutions } = await postSolve(auctionJson(u, "sell", "1000", "900", "0"));
 		expect(solutions, "a proposal with no trampoline must not be bid").toHaveLength(0);
+	});
+});
+
+describe("signed execution allowance pricing", () => {
+	it.each(["sell", "buy"] as const)(
+		"prices estimated gas for a %s order while preserving raw driver gas and history",
+		async (kind) => {
+			const orderUid = uid(kind === "sell" ? "91" : "92");
+			const id = await seedCandidate(app, {
+				orderUid,
+				sellAmount: 10_000_000n,
+				minBuyAmount: 10_000_000n,
+				quoteBuyAmount: 10_000_000n,
+				gasUsed: 200_000n,
+				estimatedGas: 1_100_000n,
+			});
+			const { solutions } = await postSolve(
+				auctionJson(orderUid, kind, "12000000", "5000000", "1"),
+			);
+			expect(solutions).toHaveLength(1);
+			expect(solutions[0]?.id).toBe(id);
+			expect(solutions[0]?.trades[0]).toMatchObject({ fee: "1130000" });
+			expect(solutions[0]?.gas).toBe(230_000);
+			expect(await store.get(app.ctx.db, id)).toMatchObject({
+				gasUsed: 200_000n,
+				estimatedGas: 1_100_000n,
+			});
+			const transaction = `0x${"93".repeat(32)}`;
+			const notified = await app.internalApp.request("/notify", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ auctionId: "1", solutionId: id, kind: "success", transaction }),
+			});
+			expect(notified.status).toBe(200);
+			expect(await store.getIncludingLog(app.ctx.db, id)).toMatchObject({
+				status: "settled",
+				gasUsed: 200_000n,
+				estimatedGas: 1_100_000n,
+			});
+		},
+	);
+	it("prefers the tighter allowance when output and raw simulation gas are identical", async () => {
+		const orderUid = uid("94");
+		const base = {
+			orderUid,
+			sellAmount: 10_000_000n,
+			minBuyAmount: 10_000_000n,
+			quoteBuyAmount: 10_000_000n,
+			gasUsed: 200_000n,
+		};
+		const wide = await seedCandidate(app, { ...base, estimatedGas: 1_100_000n });
+		const tight = await seedCandidate(app, { ...base, gasLimit: 110_000n, estimatedGas: 210_000n });
+		const { solutions } = await postSolve(
+			auctionJson(orderUid, "sell", "10000000", "5000000", "1"),
+		);
+		expect(solutions.map((s) => s.id)).toEqual([tight]);
+		expect(solutions[0]?.trades[0]).toMatchObject({ fee: "240000" });
+		expect(await store.getIncludingLog(app.ctx.db, wide)).toMatchObject({
+			gasUsed: 200_000n,
+			estimatedGas: 1_100_000n,
+			status: "rejected",
+		});
+	});
+	it("filters a bid whose allowance-based cut exceeds the user's limit", async () => {
+		const orderUid = uid("95");
+		await seedCandidate(app, {
+			orderUid,
+			sellAmount: 1_000_000n,
+			minBuyAmount: 1_000_000n,
+			quoteBuyAmount: 1_000_000n,
+			gasUsed: 100_000n,
+			estimatedGas: 1_100_000n,
+		});
+		const { solutions } = await postSolve(auctionJson(orderUid, "sell", "1000000", "500000", "1"));
+		expect(solutions).toEqual([]);
 	});
 });

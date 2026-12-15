@@ -18,7 +18,7 @@ export const DOMAIN_VERSION = "0.1";
 
 /** Matches the on-chain PROPOSAL_TYPEHASH in ITrampoline.sol. */
 export const PROPOSAL_TYPEHASH: Hex =
-	"0xe59603b4aa21862514931c2c51b115d8115f1444e10123da8258b79944ab577e";
+	"0xfd10247377c0b16bd7c486420becd6451e921c4672c1a73b9e113679a58767e0";
 
 /** Current ReadAuth.version. Bumping invalidates all outstanding read tokens. */
 export const READ_AUTH_VERSION = 1n;
@@ -36,6 +36,7 @@ export const proposalDataTypes = {
 		{ name: "interactionsHash", type: "bytes32" },
 		{ name: "validUntil", type: "uint256" },
 		{ name: "nonce", type: "uint256" },
+		{ name: "gasLimit", type: "uint256" },
 	],
 } as const;
 
@@ -99,6 +100,7 @@ export async function recoverProposer(
 			sellAmount: proposal.sellAmount,
 			minBuyAmount: proposal.minBuyAmount,
 			quoteBuyAmount: proposal.quoteBuyAmount,
+			gasLimit: proposal.gasLimit,
 			interactionsHash,
 			validUntil: proposal.validUntil,
 			nonce: proposal.nonce,
@@ -159,6 +161,7 @@ export async function signProposal(
 			sellAmount: proposal.sellAmount,
 			minBuyAmount: proposal.minBuyAmount,
 			quoteBuyAmount: proposal.quoteBuyAmount,
+			gasLimit: proposal.gasLimit,
 			interactionsHash,
 			validUntil: proposal.validUntil,
 			nonce: proposal.nonce,
@@ -271,6 +274,7 @@ export function hashProposalData(
 			sellAmount: proposal.sellAmount,
 			minBuyAmount: proposal.minBuyAmount,
 			quoteBuyAmount: proposal.quoteBuyAmount,
+			gasLimit: proposal.gasLimit,
 			interactionsHash,
 			validUntil: proposal.validUntil,
 			nonce: proposal.nonce,

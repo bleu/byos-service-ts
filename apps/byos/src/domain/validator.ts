@@ -7,6 +7,8 @@ export interface SimulationOutcome {
 	/** Replay context retained only if this candidate is sent to the driver. */
 	simulationParams?: SimulationFailureParams;
 	gasUsed: bigint;
+	/** Settlement gas priced using the signed execute-body allowance, before the buffer. */
+	estimatedGas: bigint;
 	trampoline: Address;
 	sellToken: Address;
 	buyToken: Address;
@@ -66,6 +68,7 @@ export const acceptAll: ValidateProposal = {
 			kind: "accept",
 			simulation: {
 				gasUsed: 200_000n,
+				estimatedGas: proposal.gasLimit ?? 200_000n,
 				trampoline: "0x0000000000000000000000000000000000001234" as Address,
 				sellToken: proposal.sellToken,
 				buyToken: proposal.buyToken,

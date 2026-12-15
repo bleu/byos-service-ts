@@ -21,6 +21,7 @@ const params = {
 	sellAmount: 100n,
 	minBuyAmount: 90n,
 	quoteBuyAmount: 100n,
+	gasLimit: 1_000_000n,
 	interactions: [],
 };
 

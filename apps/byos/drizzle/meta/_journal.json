@@ -134,6 +134,20 @@
 			"when": 1796600000000,
 			"tag": "0018_debit_collections",
 			"breakpoints": true
+		},
+		{
+			"idx": 19,
+			"version": "7",
+			"when": 1796700000000,
+			"tag": "0019_proposal_gas_limit",
+			"breakpoints": true
+		},
+		{
+			"idx": 20,
+			"version": "7",
+			"when": 1796800000000,
+			"tag": "0020_estimated_gas",
+			"breakpoints": true
 		}
 	]
 }

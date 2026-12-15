@@ -63,7 +63,13 @@ interface SimulateV1CallResult {
 }
 
 /** Encodes a Trampoline Executed event log for the given trampoline and delta. */
-function buildExecutedLog(trampoline: Address, orderUidHash: Hex, delta: bigint): SimulateV1Log {
+function buildExecutedLog(
+	trampoline: Address,
+	orderUidHash: Hex,
+	delta: bigint,
+	proposal = submittedProposal(),
+	executeGas = 100_000n,
+): SimulateV1Log {
 	const topics = encodeEventTopics({
 		abi: TrampolineAbi,
 		eventName: "Executed",
@@ -71,8 +77,8 @@ function buildExecutedLog(trampoline: Address, orderUidHash: Hex, delta: bigint)
 	}) as [Hex, Hex];
 
 	const data = encodeAbiParameters(
-		[{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }],
-		[delta, 0n, 0n],
+		[{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" }],
+		[delta, proposal.minBuyAmount, proposal.quoteBuyAmount, executeGas],
 	);
 
 	return { address: trampoline as Hex, topics, data };
@@ -83,12 +89,14 @@ function simulateSuccess(
 	delta: bigint,
 	orderUidHash: Hex,
 	gasUsed = 100_000n,
+	proposal = submittedProposal(),
+	executeGas = 100_000n,
 ): SimulateV1CallResult {
 	return {
 		status: "0x1",
 		gasUsed: `0x${gasUsed.toString(16)}`,
 		returnData: "0x",
-		logs: [buildExecutedLog(TRAMPOLINE, orderUidHash, delta)],
+		logs: [buildExecutedLog(TRAMPOLINE, orderUidHash, delta, proposal, executeGas)],
 	};
 }
 
@@ -141,6 +149,7 @@ function submittedProposal(): Proposal {
 		sellAmount: 1_000_000n,
 		minBuyAmount: 990_000n,
 		quoteBuyAmount: 990_000n,
+		gasLimit: 1_000_000n,
 		sellToken: "0xB1F1ee126e9c96231Cc3d3fAD7C08b4cf873b1f1",
 		buyToken: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
 		interactions: [],
@@ -151,6 +160,7 @@ function submittedProposal(): Proposal {
 		status: "submitted",
 		rejectionReason: null,
 		gasUsed: null,
+		estimatedGas: null,
 		// A pre-populated address must still pass finalized deployment resolution.
 		trampoline: TRAMPOLINE,
 		settlementTxHash: null,
@@ -206,6 +216,7 @@ interface FakeNode {
  * inject custom results or errors.
  */
 function fakeNode(opts?: {
+	proposal?: Proposal;
 	chainId?: number;
 	finalizedCode?: () => Promise<Hex | undefined>;
 	simulateV1?: () => Promise<SimulateV1CallResult>;
@@ -257,7 +268,12 @@ function fakeNode(opts?: {
 				simulateCalls.push(args);
 				const result = opts?.simulateV1
 					? await opts.simulateV1()
-					: simulateSuccess(defaultDelta, submittedProposal().orderUidHash as Hex);
+					: simulateSuccess(
+							defaultDelta,
+							(opts?.proposal ?? submittedProposal()).orderUidHash as Hex,
+							100_000n,
+							opts?.proposal,
+						);
 				return [{ ...opts?.simulationHeader, calls: [result] }];
 			}
 			if (typed.method === "eth_estimateGas") {
@@ -277,7 +293,12 @@ function fakeNode(opts?: {
 									type: "CALL",
 									gasUsed: "0x100",
 									logs: [
-										buildExecutedLog(TRAMPOLINE, submittedProposal().orderUidHash, defaultDelta),
+										buildExecutedLog(
+											TRAMPOLINE,
+											(opts?.proposal ?? submittedProposal()).orderUidHash,
+											defaultDelta,
+											opts?.proposal,
+										),
 									],
 								},
 							],
@@ -348,6 +369,7 @@ describe("SimulationValidator native-buy settlement", () => {
 			sellAmount: record.order.sellAmount,
 			minBuyAmount: record.order.buyAmount,
 			quoteBuyAmount: (record.order.buyAmount * 102n) / 100n,
+			gasLimit: 1_000_000n,
 		};
 		_setLocalAuctionState({
 			auctionId: 1,
@@ -358,7 +380,7 @@ describe("SimulationValidator native-buy settlement", () => {
 			]),
 			gasPrice: 0n,
 		});
-		const node = fakeNode({ chainId: 56, delta: proposal.quoteBuyAmount });
+		const node = fakeNode({ chainId: 56, delta: proposal.quoteBuyAmount, proposal });
 		const verdict = await validatorAt(node).validate(proposal);
 		expect(verdict).toMatchObject({
 			kind: "accept",
@@ -426,6 +448,7 @@ describe("SimulationValidator", () => {
 			kind: "accept",
 			simulation: {
 				gasUsed: 100_000n,
+				estimatedGas: 1_000_000n,
 				trampoline: proposal.trampoline,
 				sellToken: record.order.sellToken,
 				buyToken: record.order.buyToken,
@@ -463,6 +486,7 @@ describe("SimulationValidator", () => {
 					sellAmount: proposal.sellAmount,
 					minBuyAmount: proposal.minBuyAmount,
 					quoteBuyAmount: proposal.quoteBuyAmount,
+					gasLimit: proposal.gasLimit!,
 					validUntil: proposal.validUntil,
 					nonce: proposal.nonce,
 				},
@@ -967,7 +991,7 @@ describe("SimulationValidator gap check", () => {
 		// max = 100 bps → reject
 		const proposal = gappedProposal(980_000n, 990_000n);
 		const record = orderFor(proposal.quoteBuyAmount);
-		const node = fakeNode({ delta: proposal.quoteBuyAmount });
+		const node = fakeNode({ delta: proposal.quoteBuyAmount, proposal });
 		setupAuctionState(record);
 
 		const verdict = await validatorAt(
@@ -990,7 +1014,7 @@ describe("SimulationValidator gap check", () => {
 		// 9_900 * 10_000 = 99_000_000 vs 990_000 * 100 = 99_000_000 → NOT strictly greater → pass
 		const proposal = gappedProposal(980_100n, 990_000n);
 		const record = orderFor(proposal.quoteBuyAmount);
-		const node = fakeNode({ delta: proposal.quoteBuyAmount });
+		const node = fakeNode({ delta: proposal.quoteBuyAmount, proposal });
 		setupAuctionState(record);
 
 		const verdict = await validatorAt(
@@ -1009,7 +1033,7 @@ describe("SimulationValidator gap check", () => {
 		// gap * ETHER > 5_000 * ETHER → reject
 		const proposal = gappedProposal(980_000n, 990_000n);
 		const record = orderFor(proposal.quoteBuyAmount);
-		const node = fakeNode({ delta: proposal.quoteBuyAmount });
+		const node = fakeNode({ delta: proposal.quoteBuyAmount, proposal });
 		setupAuctionState(record);
 
 		const verdict = await validatorAt(
@@ -1031,7 +1055,7 @@ describe("SimulationValidator gap check", () => {
 		// min == quote → no gap → always accepted regardless of limits
 		const proposal = gappedProposal(990_000n, 990_000n);
 		const record = orderFor(proposal.quoteBuyAmount);
-		const node = fakeNode({ delta: proposal.quoteBuyAmount });
+		const node = fakeNode({ delta: proposal.quoteBuyAmount, proposal });
 		setupAuctionState(record);
 
 		const verdict = await validatorAt(
@@ -1056,7 +1080,7 @@ describe("SimulationValidator gap check", () => {
 			}),
 		);
 		const proposal = submittedProposal(); // minBuyAmount == quoteBuyAmount == 990_000
-		const node = fakeNode({ delta: proposal.quoteBuyAmount });
+		const node = fakeNode({ delta: proposal.quoteBuyAmount, proposal });
 		// Only sell token is priced — buy orders don't need buy token price for slippage.
 		_setLocalAuctionState({
 			auctionId: 1,
@@ -1135,7 +1159,7 @@ function activeProposal(): Proposal {
 describe("collateral admission", () => {
 	it("reserves the absolute cap for a legacy unpriced sibling without rejecting it as unavailable", async () => {
 		const validator = collateralValidator({
-			siblings: [{ id: 2, gasUsed: null, sellAmountNative: null }],
+			siblings: [{ id: 2, gasUsed: null, estimatedGas: null, sellAmountNative: null }],
 		});
 		expect((await validator.validate(activeProposal()))?.kind).toBe("accept");
 	});
@@ -1210,15 +1234,16 @@ describe("post-simulation collateral", () => {
 
 describe("collateral exposure equality boundary", () => {
 	it.each([
-		{ balance: 100_399n, kind: "reject" },
-		{ balance: 100_400n, kind: "accept" },
-		{ balance: 100_401n, kind: "accept" },
-	])("admits $balance wei with a 100400 wei exposure: $kind", async ({ balance, kind }) => {
+		{ balance: 1_030_399n, kind: "reject" },
+		{ balance: 1_030_400n, kind: "accept" },
+		{ balance: 1_030_401n, kind: "accept" },
+	])("admits $balance wei with a 1030400 wei exposure: $kind", async ({ balance, kind }) => {
 		expect(
 			(
-				await collateralValidator({ balance, gasPrice: 1n, gasUsed: 100_000n }).validate(
-					activeProposal(),
-				)
+				await collateralValidator({ balance, gasPrice: 1n, gasUsed: 100_000n }).validate({
+					...activeProposal(),
+					status: "candidate",
+				})
 			)?.kind,
 		).toBe(kind);
 	});
@@ -1392,6 +1417,7 @@ it("routes the real BNB Aave collateral swap through the router without env conf
 		sellAmount: record.order.sellAmount,
 		minBuyAmount: record.order.buyAmount,
 		quoteBuyAmount,
+		gasLimit: 1_000_000n,
 	};
 	_setLocalAuctionState({
 		auctionId: 1,
@@ -1402,7 +1428,7 @@ it("routes the real BNB Aave collateral swap through the router without env conf
 			[proposal.buyToken.toLowerCase(), ETHER],
 		]),
 	});
-	const node = fakeNode({ chainId: 56, delta: quoteBuyAmount });
+	const node = fakeNode({ chainId: 56, delta: quoteBuyAmount, proposal });
 	expect(await validatorAt(node).validate(proposal)).toMatchObject({ kind: "accept" });
 	const request = node.simulateCalls[0] as {
 		params: [{ blockStateCalls: [{ calls: [{ to: Address; data: Hex }] }] }];
@@ -1451,6 +1477,7 @@ describe("callTracer simulation fallback", () => {
 			kind: "accept",
 			simulation: {
 				gasUsed: 100_000n,
+				estimatedGas: 1_000_000n,
 				simulationBuyAmount: delta,
 				simulationParams: {
 					chainId: 43114,
@@ -1763,3 +1790,81 @@ it.each([false, true])(
 		expect(node.estimateCalls).toEqual([]);
 	},
 );
+
+describe("signed allowance simulation gas", () => {
+	it.each([200_000n, 80_000n])(
+		"preserves raw %s gas while pricing the signed budget",
+		async (rawGas) => {
+			const proposal = submittedProposal();
+			setupAuctionState(sampleRecord(sampleOrder({ buyAmount: 0n })));
+			const node = fakeNode({
+				simulateV1: async () => simulateSuccess(990_000n, proposal.orderUidHash, rawGas),
+			});
+			expect(await validatorAt(node).validate(proposal)).toMatchObject({
+				kind: "accept",
+				simulation: { gasUsed: rawGas, estimatedGas: rawGas + 900_000n },
+			});
+		},
+	);
+	it.each([
+		"duplicate",
+		"uid",
+		"floor",
+		"ceiling",
+		"zero",
+		"over-budget",
+		"missing",
+		"emitter",
+		"malformed",
+	])("rejects an untrustworthy execution measurement: %s", async (kind) => {
+		const proposal = submittedProposal();
+		setupAuctionState(sampleRecord(sampleOrder({ buyAmount: 0n })));
+		const altered = {
+			...proposal,
+			minBuyAmount: kind === "floor" ? 1n : proposal.minBuyAmount,
+			quoteBuyAmount: kind === "ceiling" ? 1n : proposal.quoteBuyAmount,
+		};
+		const log = buildExecutedLog(
+			TRAMPOLINE,
+			kind === "uid" ? `0x${"11".repeat(32)}` : proposal.orderUidHash,
+			990_000n,
+			altered,
+			kind === "zero" ? 0n : kind === "over-budget" ? 1_000_001n : 100_000n,
+		);
+		if (kind === "emitter") log.address = SETTLEMENT;
+		if (kind === "malformed") log.data = "0x";
+		const node = fakeNode({
+			simulateV1: async () => ({
+				...simulateSuccess(990_000n, proposal.orderUidHash),
+				logs: kind === "missing" ? [] : kind === "duplicate" ? [log, log] : [log],
+			}),
+		});
+		expect(await validatorAt(node).validate(proposal)).toMatchObject({
+			kind: "reject",
+			reason: "SimulationMissingExecutedEvent",
+		});
+	});
+	it("reserves a submitted sibling's estimated gas instead of its raw simulation", async () => {
+		const validator = collateralValidator({
+			balance: 1_200_000n,
+			gasPrice: 1n,
+			siblings: [
+				{ id: 2, gasUsed: 100_000n, estimatedGas: 1_000_000n, sellAmountNative: 1_000_000n },
+			],
+		});
+		expect(await validator.validate(activeProposal())).toMatchObject({
+			kind: "reject",
+			reason: "ExposureCapExceeded",
+		});
+	});
+});
+
+it("rejects profitability based on the signed allowance rather than the cheap simulation", async () => {
+	setupAuctionState(sampleRecord(sampleOrder({ buyAmount: 0n })));
+	_patchLocalGasPrice(1n);
+	const node = fakeNode();
+	expect(await validatorAt(node, 1n).validate(submittedProposal())).toMatchObject({
+		kind: "reject",
+		reason: "Unprofitable",
+	});
+});

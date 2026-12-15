@@ -106,6 +106,7 @@ describe("create proposal edge cases", () => {
 				sellAmount: "1000",
 				minBuyAmount: "900",
 				quoteBuyAmount: "900",
+				gasLimit: "1000000",
 				interactions: [],
 				validUntil: String(Math.floor(Date.now() / 1000) + 200),
 				nonce: "1",

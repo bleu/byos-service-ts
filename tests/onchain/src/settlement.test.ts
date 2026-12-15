@@ -189,12 +189,13 @@ describe.skipIf(!ENABLED)("on-chain settlement", () => {
 				sellAmount: fill,
 				minBuyAmount: fill,
 				quoteBuyAmount: fill,
+				gasLimit: 1_000_000n,
 				validUntil: BigInt(validTo),
 				nonce: partiallyFillable ? 102n : 101n,
 			};
 			const signature = await subSolver.sign({
 				hash: hashProposalData(
-					byosDomain(foundry.id, chain.trampolineFactory),
+					byosDomain(foundry.id, trampoline),
 					proposal,
 					computeInteractionsHash(route),
 				),

@@ -59,6 +59,7 @@ function sampleCandidate(overrides?: Partial<Candidate>): Candidate {
 		sellAmount: 1_000_000n,
 		minBuyAmount: 990_000n,
 		quoteBuyAmount: 990_000n,
+		gasLimit: 1_000_000n,
 		sellToken: SELL_TOKEN,
 		buyToken: BUY_TOKEN,
 		interactions: [],
@@ -68,6 +69,7 @@ function sampleCandidate(overrides?: Partial<Candidate>): Candidate {
 		signature: `0x${"ee".repeat(65)}` as Hex,
 		auctionId: 1,
 		gasUsed: 100_000n,
+		estimatedGas: 100_000n,
 		trampoline: TRAMPOLINE,
 		simulationBuyAmount: null,
 		sellTokenRefPrice: ETHER.toString(),
@@ -680,6 +682,7 @@ describe("buffer debits", () => {
 			subSolver,
 			minBuyAmount,
 			quoteBuyAmount,
+			gasLimit: 1_000_000n,
 		});
 		await store.insertAsSubmitted(ctx.db, candidate, buyTokenRefPrice, {
 			...BASE_SOLUTION_PRICES,
@@ -954,6 +957,7 @@ describe("buffer debits", () => {
 		const candidate = sampleCandidate({
 			minBuyAmount: 1000n,
 			quoteBuyAmount: 1000n,
+			gasLimit: 1_000_000n,
 		});
 		await store.insertAsSubmitted(ctx.db, candidate, ETHER.toString(), BASE_SOLUTION_PRICES);
 		const tx: Hex = `0x${candidate.id.toString(16).padStart(64, "0")}`;

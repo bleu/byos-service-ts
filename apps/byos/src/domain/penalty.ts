@@ -4,8 +4,8 @@ import type { Proposal } from "./proposal.js";
 /** The signed terms a settled proposal's Executed event must carry. */
 export type ExecutedExpectation = Pick<
 	Proposal,
-	"subSolver" | "orderUidHash" | "minBuyAmount" | "quoteBuyAmount"
->;
+	"subSolver" | "orderUidHash" | "minBuyAmount" | "quoteBuyAmount" | "gasLimit"
+> & { trampoline?: Address | null };
 
 /** Amounts emitted by the Escrow for a confirmed debit. */
 export interface DebitCollection {

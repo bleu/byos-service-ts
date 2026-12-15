@@ -25,7 +25,7 @@ Because the order is real, the user has genuinely approved the vault relayer and
 
 Since COW-1297, simulation uses `eth_simulateV1` (Geth's `blockStateCalls` API) instead of `eth_estimateGas`. The reasons:
 
-1. **Event logs are available.** `eth_simulateV1` returns the logs emitted during simulation, including the Trampoline's `Executed(_orderUidHash, _delta, _floor, _ceiling)` event. `_delta` is the actual buy-token amount the route delivered to the settlement — the authoritative simulation result that backs the clearing price.
+1. **Event logs are available.** `eth_simulateV1` returns the logs emitted during simulation, including the Trampoline's `Executed(_orderUidHash, _delta, _floor, _ceiling, _gasUsed)` event. `_delta` is the actual buy-token amount the route delivered to the settlement — the authoritative simulation result that backs the clearing price.
 2. **Revert data is always present.** Reverts return `call.status == "0x0"` with revert data in `call.returnData` (and `call.error.data` as a fallback), giving a readable revert reason for debugging.
 3. **Same trip count.** A single `eth_simulateV1` replaces a single `eth_estimateGas`.
 
@@ -123,9 +123,14 @@ For wrapped-native buys, local simulation tests the native-token candidate again
 
 The local `settle()` encoder also appends the wrapped-native withdrawal after the trampoline interactions and before payout. This mirrors the driver's default native-token management, which BYOS's standalone simulation bypasses. The `/solve` response leaves unwrap insertion to the driver; inserting it there as well could withdraw twice.
 
-### Gas in scoring: simulated gas + 30k buffer
+### Gas in scoring: signed allowance plus estimated overhead
 
-Gas comes from `call.gasUsed` in the `eth_simulateV1` response. The 30k buffer is unchanged: the full-settle estimate already covers intrinsic gas and the entire settlement path, so it only absorbs warm/cold storage differences and driver batching variance. Proposals without `gas_used` (not yet simulated) are skipped by `/solve`.
+Preserve the raw full-transaction simulation for diagnostics. Price the signed
+execution headroom in addition to that result, rather than leaving BYOS exposed
+to successful routes using much more gas than simulated. Keep the 30k buffer once
+for outside-body variance. See ADR-0028 and the normative signed execution gas
+budget section. Preserve expected simulation refunds; the transaction-minus-body
+residual is accounting rather than a literal gross measurement.
 
 ### Trampoline resolution
 
@@ -208,3 +213,11 @@ Bound stored text to the first 200 Unicode characters plus `...` on truncation,
 and escape NUL because Postgres text cannot store it. Apply the bound at ingestion
 so validator verdicts, competitive classification, and runtime logs retain the
 original diagnostic. Historical null rows are not reconstructed automatically.
+
+### Signed execute-body gas budget
+
+Keep raw full-settlement gas separate from the signed-allowance pricing estimate.
+The Executed event provides an authenticated pre-refund execute-body measurement;
+use the same matched event for delivery and gas to avoid inconsistent evidence.
+Scoring, gas cuts and new-proposal collateral price the signed headroom. Receipt
+costs still use actual on-chain measurements. See ADR-0028.

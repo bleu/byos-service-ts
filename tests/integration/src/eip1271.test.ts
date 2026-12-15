@@ -40,6 +40,7 @@ function makeBody(signature: Hex, subSolverAddress?: Address) {
 		sellAmount: SELL_AMOUNT.toString(),
 		minBuyAmount: MIN_BUY_AMOUNT.toString(),
 		quoteBuyAmount: QUOTE_BUY_AMOUNT.toString(),
+		gasLimit: "1000000",
 		interactions: INTERACTIONS.map((i) => ({
 			target: i.target,
 			value: i.value.toString(),
@@ -65,6 +66,7 @@ function digestForBody(body: ReturnType<typeof makeBody>): Hex {
 			sellAmount: SELL_AMOUNT,
 			minBuyAmount: MIN_BUY_AMOUNT,
 			quoteBuyAmount: QUOTE_BUY_AMOUNT,
+			gasLimit: 1_000_000n,
 			validUntil: BigInt(body.validUntil),
 			nonce: BigInt(body.nonce),
 		},
@@ -100,6 +102,7 @@ describe("EIP-1271 contract sub-solvers", () => {
 				sellAmount: SELL_AMOUNT,
 				minBuyAmount: MIN_BUY_AMOUNT,
 				quoteBuyAmount: QUOTE_BUY_AMOUNT,
+				gasLimit: 1_000_000n,
 				validUntil,
 				nonce: n,
 			};
@@ -115,6 +118,7 @@ describe("EIP-1271 contract sub-solvers", () => {
 					sellAmount: SELL_AMOUNT.toString(),
 					minBuyAmount: MIN_BUY_AMOUNT.toString(),
 					quoteBuyAmount: QUOTE_BUY_AMOUNT.toString(),
+					gasLimit: "1000000",
 					interactions: INTERACTIONS.map((i) => ({
 						target: i.target,
 						value: i.value.toString(),

@@ -11,6 +11,7 @@ import {
 	type Candidate,
 	ESCROW_GAS_ESTIMATION,
 	effectiveGas,
+	estimateGas,
 	scaledToFill,
 	scoreProposal,
 	surplusToken,
@@ -37,7 +38,12 @@ import { simulationOrder } from "./simulation-order.js";
  * the subsolver, subtracted from effectiveBalance to get the adjusted balance.
  */
 export type FetchInflightData = (subSolver: Address) => Promise<{
-	proposals: { id: number; gasUsed: bigint | null; sellAmountNative: bigint | null }[];
+	proposals: {
+		id: number;
+		gasUsed: bigint | null;
+		estimatedGas: bigint | null;
+		sellAmountNative: bigint | null;
+	}[];
 	bufferBalance: bigint;
 }>;
 
@@ -142,14 +148,13 @@ function revertDataFrom(call: SimulateV1CallResult): Hex | undefined {
 	return undefined;
 }
 
-/**
- * Finds the trampoline's Executed event in simulation logs and returns _delta.
- * Returns null if the event is not found.
- */
-function parseExecutedDelta(
+/** Decode exactly one execution from the expected instance and signed proposal terms. */
+function parseExecuted(
 	logs: SimulateV1CallResult["logs"],
 	trampoline: Address,
-): bigint | null {
+	proposal: Proposal,
+): { delta: bigint; gasUsed: bigint } | null {
+	const events = [];
 	for (const log of logs) {
 		if (log.address.toLowerCase() !== trampoline.toLowerCase()) continue;
 		try {
@@ -159,12 +164,24 @@ function parseExecutedDelta(
 				topics: log.topics,
 				data: log.data,
 			});
-			return (decoded.args as { _delta: bigint })._delta;
+			events.push(decoded.args);
 		} catch {
-			// not the Executed event — continue
+			// Ignore other events emitted by this instance.
 		}
 	}
-	return null;
+	const [event] = events;
+	if (
+		!event ||
+		events.length !== 1 ||
+		event._orderUidHash.toLowerCase() !== proposal.orderUidHash.toLowerCase() ||
+		event._floor !== proposal.minBuyAmount ||
+		event._ceiling !== proposal.quoteBuyAmount ||
+		proposal.gasLimit === null ||
+		event._gasUsed <= 0n ||
+		event._gasUsed > proposal.gasLimit
+	)
+		return null;
+	return { delta: event._delta, gasUsed: event._gasUsed };
 }
 
 /** RPC headers use hex quantities; absent headers stay explicitly best-effort. */
@@ -260,6 +277,9 @@ export class SimulationValidator implements ValidateProposal {
 	}
 
 	async validate(proposal: Proposal): Promise<Verdict | null> {
+		// Historical signatures cannot authorize execution against this generation.
+		if (proposal.gasLimit === null)
+			return { kind: "reject", reason: "UnsupportedOrder", simulationRan: false };
 		// Settle all independent reads immediately so early returns cannot leave
 		// unhandled rejections. Simulation can proceed while these reads finish.
 		const collateralReads = Promise.allSettled([
@@ -380,6 +400,7 @@ export class SimulationValidator implements ValidateProposal {
 				sellAmount: proposal.sellAmount,
 				minBuyAmount: proposal.minBuyAmount,
 				quoteBuyAmount: proposal.quoteBuyAmount,
+				gasLimit: proposal.gasLimit,
 				validUntil: proposal.validUntil,
 				nonce: proposal.nonce,
 			},
@@ -615,12 +636,33 @@ export class SimulationValidator implements ValidateProposal {
 		}
 
 		// Step 9: Parse Executed event — reject if missing
-		const simulationBuyAmount = parseExecutedDelta(call.logs, trampoline);
-		if (simulationBuyAmount === null) {
+		const executed = parseExecuted(call.logs, trampoline, proposal);
+		if (executed === null) {
 			return { kind: "reject", reason: "SimulationMissingExecutedEvent", simulationRan: true };
 		}
 
+		const simulationBuyAmount = executed.delta;
+		if (typeof call.gasUsed !== "string" || !/^0x[0-9a-f]+$/i.test(call.gasUsed)) {
+			logValidationUnavailable(
+				this.logger,
+				proposal,
+				"simulation-gas",
+				new Error("Invalid simulation gas quantity"),
+			);
+			return null;
+		}
 		const gas = BigInt(call.gasUsed);
+		const estimatedGas =
+			proposal.gasLimit === null ? null : estimateGas(gas, executed.gasUsed, proposal.gasLimit);
+		if (estimatedGas === null) {
+			logValidationUnavailable(
+				this.logger,
+				proposal,
+				"simulation-gas",
+				new Error("Invalid simulation gas measurement"),
+			);
+			return null;
+		}
 
 		// Gate 2: cumulative collateral exposure check (CIP-87).
 		//
@@ -629,7 +671,7 @@ export class SimulationValidator implements ValidateProposal {
 		// minCollateral is the deployment absolute bound (ADR-0003).
 		//
 		// adjustedBalance = effectiveBalance − max(outstandingBufferBalance, 0)
-		// Gate passes iff: adjustedBalance >= Σ (penaltyCap(o) + simulatedGas × gasPrice)
+		// Gate passes iff: adjustedBalance >= Σ (penaltyCap(o) + effectiveGas(estimatedGas) × gasPrice)
 		//   summed over all active proposals for this subsolver, including this one.
 		{
 			const [inflightResult, balanceResult] = await collateralReads;
@@ -648,7 +690,11 @@ export class SimulationValidator implements ValidateProposal {
 			let siblingExposure = 0n;
 			for (const p of inflightData.proposals) {
 				const cap = penaltyCap(p.sellAmountNative, this.collateralRatioBps, this.minCollateral);
-				const siblingGas = p.gasUsed ?? ESCROW_GAS_ESTIMATION;
+				// Historical in-flight bids retain their original reserve basis.
+				const siblingGas =
+					p.estimatedGas != null
+						? effectiveGas(p.estimatedGas)
+						: (p.gasUsed ?? ESCROW_GAS_ESTIMATION);
 				siblingExposure += cap + siblingGas * gasPrice;
 			}
 
@@ -660,7 +706,7 @@ export class SimulationValidator implements ValidateProposal {
 					this.collateralRatioBps,
 					this.minCollateral,
 				) +
-				gas * gasPrice;
+				effectiveGas(estimatedGas) * gasPrice;
 			const adjustedBalance = availableCollateral(escrowBalance, inflightData.bufferBalance);
 			if (siblingExposure + currentExposure > adjustedBalance) {
 				return { kind: "reject", reason: "ExposureCapExceeded", simulationRan: true };
@@ -672,7 +718,13 @@ export class SimulationValidator implements ValidateProposal {
 		// once it is set on the proposal — we attach it here temporarily.
 		const proposalWithSim: Proposal = { ...proposal, simulationBuyAmount };
 		if (proposal.status === "submitted") {
-			const profitResult = this.profitability(proposalWithSim, record, gas, surplusPrice, gasPrice);
+			const profitResult = this.profitability(
+				proposalWithSim,
+				record,
+				estimatedGas,
+				surplusPrice,
+				gasPrice,
+			);
 			if (profitResult === "unprofitable") {
 				return { kind: "reject", reason: "Unprofitable", simulationRan: true };
 			}
@@ -683,6 +735,7 @@ export class SimulationValidator implements ValidateProposal {
 			simulation: {
 				simulationParams: simulationFailureParams,
 				gasUsed: gas,
+				estimatedGas,
 				trampoline,
 				sellToken: record.order.sellToken,
 				buyToken: record.order.buyToken,
@@ -712,6 +765,9 @@ export class ProposalValidator implements ValidateProposal {
 	}
 
 	async validate(proposal: Proposal): Promise<Verdict | null> {
+		// Historical signatures cannot authorize execution against this generation.
+		if (proposal.gasLimit === null)
+			return { kind: "reject", reason: "UnsupportedOrder", simulationRan: false };
 		// Escrow first (cheap, cached)
 		const escrowVerdict = await this.escrow.validate(proposal);
 		if (escrowVerdict?.kind !== "accept") {

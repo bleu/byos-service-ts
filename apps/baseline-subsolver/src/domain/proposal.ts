@@ -140,6 +140,7 @@ export async function buildProposal(
 		sellAmount,
 		minBuyAmount: buyAmount,
 		quoteBuyAmount: buyAmount,
+		gasLimit: 1_000_000n,
 		validUntil: params.validUntil,
 		nonce: params.nonce,
 	};
@@ -153,6 +154,7 @@ export async function buildProposal(
 		sellAmount,
 		minBuyAmount: buyAmount,
 		quoteBuyAmount: buyAmount,
+		gasLimit: 1_000_000n,
 		interactions,
 		validUntil: params.validUntil,
 		nonce: params.nonce,

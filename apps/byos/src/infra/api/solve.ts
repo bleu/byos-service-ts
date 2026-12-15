@@ -237,7 +237,7 @@ export function createSolveRoute(config: SolveConfig) {
 					if (exceeds) continue;
 				}
 
-				const gasCost = effectiveGas(candidate.gasUsed) * auctionGasPrice;
+				const gasCost = effectiveGas(candidate.estimatedGas) * auctionGasPrice;
 				const effectiveBuy =
 					candidate.simulationBuyAmount != null &&
 					candidate.simulationBuyAmount < candidate.quoteBuyAmount
@@ -320,6 +320,7 @@ export function createSolveRoute(config: SolveConfig) {
 					sellToken: order.sellToken,
 					buyToken: order.buyToken,
 					quoteBuyAmount: bestCandidate.quoteBuyAmount.toString(),
+					gasLimit: bestCandidate.gasLimit.toString(),
 				},
 				"solution included",
 			);
@@ -357,6 +358,7 @@ export function createSolveRoute(config: SolveConfig) {
 								sellAmount: candidate.sellAmount,
 								minBuyAmount: candidate.minBuyAmount,
 								quoteBuyAmount: candidate.quoteBuyAmount,
+								gasLimit: candidate.gasLimit,
 								interactions: candidate.interactions,
 								interactionsHash: candidate.interactionsHash,
 								validUntil: candidate.validUntil,
@@ -365,6 +367,7 @@ export function createSolveRoute(config: SolveConfig) {
 								status: "rejected",
 								rejectionReason: reason,
 								gasUsed: candidate.gasUsed,
+								estimatedGas: candidate.estimatedGas,
 								trampoline: candidate.trampoline,
 								settlementTxHash: null,
 								penaltyTxHash: null,
@@ -420,6 +423,7 @@ function buildSolution(
 			sellAmount: candidate.sellAmount,
 			minBuyAmount: candidate.minBuyAmount,
 			quoteBuyAmount: candidate.quoteBuyAmount,
+			gasLimit: candidate.gasLimit,
 			validUntil: candidate.validUntil,
 			nonce: candidate.nonce,
 		},
@@ -476,6 +480,7 @@ function buildSolution(
 		pre_interactions: order.preInteractions.map(toSolutionInteraction),
 		interactions,
 		post_interactions: order.postInteractions.map(toSolutionInteraction),
+		// Driver quote gas stays simulation-based; bid pricing uses the signed allowance.
 		gas: Number(effectiveGas(gasUsed)),
 	};
 }

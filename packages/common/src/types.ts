@@ -11,6 +11,7 @@ export interface Proposal {
 	sellAmount: bigint;
 	minBuyAmount: bigint;
 	quoteBuyAmount: bigint;
+	gasLimit: bigint;
 	validUntil: bigint;
 	nonce: bigint;
 }

@@ -199,6 +199,7 @@ async function main() {
 				sellAmount: order.sellAmount,
 				minBuyAmount: deliveryAmount,
 				quoteBuyAmount: deliveryAmount,
+				gasLimit: 1_000_000n,
 				validUntil,
 				nonce: randomNonce(),
 			};
@@ -220,6 +221,7 @@ async function main() {
 					sellAmount: order.sellAmount,
 					minBuyAmount: proposal.minBuyAmount,
 					quoteBuyAmount: proposal.quoteBuyAmount,
+					gasLimit: proposal.gasLimit,
 					interactions,
 					validUntil,
 					nonce: proposal.nonce,
@@ -241,6 +243,7 @@ async function main() {
 						sellAmount: order.sellAmount.toString(),
 						minBuyAmount: proposal.minBuyAmount.toString(),
 						quoteBuyAmount: proposal.quoteBuyAmount.toString(),
+						gasLimit: proposal.gasLimit.toString(),
 						validUntil: validUntil.toString(),
 						nonce: proposal.nonce.toString(),
 						signature,

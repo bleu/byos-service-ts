@@ -170,6 +170,7 @@ export interface ProposalOverrides {
 	sellAmount?: bigint;
 	minBuyAmount?: bigint;
 	quoteBuyAmount?: bigint;
+	gasLimit?: bigint;
 	validUntil?: bigint;
 	nonce?: bigint;
 	interactions?: ContractInteraction[];
@@ -205,6 +206,7 @@ export async function signAndSubmitProposal(app: Hono, overrides?: ProposalOverr
 		sellAmount,
 		minBuyAmount,
 		quoteBuyAmount,
+		gasLimit: overrides?.gasLimit ?? 1_000_000n,
 		validUntil,
 		nonce,
 	};
@@ -217,6 +219,7 @@ export async function signAndSubmitProposal(app: Hono, overrides?: ProposalOverr
 		sellAmount: sellAmount.toString(),
 		minBuyAmount: minBuyAmount.toString(),
 		quoteBuyAmount: quoteBuyAmount.toString(),
+		gasLimit: (overrides?.gasLimit ?? 1_000_000n).toString(),
 		interactions: interactions.map((i) => ({
 			target: i.target,
 			value: i.value.toString(),
@@ -259,9 +262,11 @@ export async function seedProposal(
 		sellAmount?: bigint;
 		minBuyAmount?: bigint;
 		quoteBuyAmount?: bigint;
+		gasLimit?: bigint;
 		sellToken?: Address;
 		buyToken?: Address;
 		gasUsed?: bigint | null;
+		estimatedGas?: bigint | null;
 		trampoline?: Address | null;
 		settlementTxHash?: string | null;
 		penaltyTxHash?: string | null;
@@ -297,6 +302,7 @@ export async function seedProposal(
 					sellAmount: sellAmount.toString(),
 					minBuyAmount: minBuyAmount.toString(),
 					quoteBuyAmount: quoteBuyAmount.toString(),
+					gasLimit: (overrides?.gasLimit ?? 1_000_000n).toString(),
 					sellToken: sellToken.toLowerCase(),
 					buyToken: buyToken.toLowerCase(),
 					interactions:
@@ -308,6 +314,7 @@ export async function seedProposal(
 					status,
 					rejectionReason: overrides.rejectionReason ?? null,
 					gasUsed: gasUsed != null ? Number(gasUsed) : null,
+					estimatedGas: (overrides.estimatedGas ?? gasUsed)?.toString() ?? null,
 					trampoline: trampoline?.toLowerCase() ?? null,
 					settlementTxHash: overrides.settlementTxHash?.toLowerCase() ?? null,
 					penaltyTxHash: overrides.penaltyTxHash?.toLowerCase() ?? null,
@@ -335,6 +342,7 @@ export async function seedProposal(
 			sellAmount,
 			minBuyAmount,
 			quoteBuyAmount,
+			gasLimit: overrides.gasLimit ?? 1_000_000n,
 			sellToken,
 			buyToken,
 			interactions: overrides.interactions ?? [],
@@ -344,6 +352,7 @@ export async function seedProposal(
 			signature: overrides.signature ?? (`0x${"00".repeat(65)}` as Hex),
 			auctionId,
 			gasUsed: gasUsed ?? 200_000n,
+			estimatedGas: overrides.estimatedGas ?? gasUsed ?? 200_000n,
 			trampoline: (trampoline ?? "0x0000000000000000000000000000000000001234") as Address,
 			simulationBuyAmount: overrides.simulationBuyAmount ?? null,
 			sellTokenRefPrice: overrides.sellTokenRefPrice ?? "1000000000000000000",

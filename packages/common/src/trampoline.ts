@@ -45,6 +45,7 @@ export function encodeTrampolineInteractions(
 				sellAmount: proposal.sellAmount,
 				minBuyAmount: proposal.minBuyAmount,
 				quoteBuyAmount: proposal.quoteBuyAmount,
+				gasLimit: proposal.gasLimit,
 				validUntil: proposal.validUntil,
 				nonce: proposal.nonce,
 			},

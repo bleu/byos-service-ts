@@ -1,4 +1,9 @@
-import { EscrowAbi, TrampolineAbi, TrampolineFactoryAbi } from "@byos/common";
+import {
+	EscrowAbi,
+	LegacyTrampolineExecutedAbi,
+	TrampolineAbi,
+	TrampolineFactoryAbi,
+} from "@byos/common";
 import type { Address, Hex, PublicClient, TransactionReceipt, WalletClient } from "viem";
 import { decodeEventLog, encodeFunctionData, keccak256 } from "viem";
 import type { DebitOutcome, ExecutedExpectation } from "../../domain/penalty.js";
@@ -114,7 +119,9 @@ export class EscrowOperator {
 	async readExecutedDelta(txHash: Hex, expected: ExecutedExpectation): Promise<bigint> {
 		const receipt = await this.publicClient.getTransactionReceipt({ hash: txHash });
 		if (receipt.status !== "success") throw new Error(`Settlement tx ${txHash} did not succeed`);
-		const trampoline = (await this.resolveTrampoline(expected.subSolver)).toLowerCase();
+		const trampoline = (
+			expected.trampoline ?? (await this.resolveTrampoline(expected.subSolver))
+		).toLowerCase();
 
 		const events = [];
 		for (const log of receipt.logs) {
@@ -122,7 +129,7 @@ export class EscrowOperator {
 			try {
 				events.push(
 					decodeEventLog({
-						abi: TrampolineAbi,
+						abi: expected.gasLimit === null ? LegacyTrampolineExecutedAbi : TrampolineAbi,
 						eventName: "Executed",
 						data: log.data,
 						topics: log.topics,

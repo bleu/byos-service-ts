@@ -58,6 +58,12 @@ Use proportional penalty caps so smaller trades need less collateral. A flat
 entry floor and a separate exposure check preserve permissionless access.
 Track B remains inherently under-collateralized; gatekeeping is the primary defense.
 
+Reserve the priced signed execution allowance plus the existing gas buffer for
+new proposals, rather than only the observed simulation gas. This aligns gas
+recovery and collateral incentives; it does not guarantee worst-case revert
+coverage because the execution budget is checked after the route runs. Preserve
+historical in-flight reserves without repricing their original terms.
+
 Keep admission concurrent to avoid serializing validation across replicas.
 Concurrent checks can overcommit escrow; BYOS accepts the resulting shortfall risk.
 

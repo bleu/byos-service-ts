@@ -22,6 +22,7 @@ export interface SubmitProposalParams {
 	sellAmount: bigint;
 	minBuyAmount: bigint;
 	quoteBuyAmount: bigint;
+	gasLimit: bigint;
 	interactions: ContractInteraction[];
 	validUntilOffset?: number; // seconds from now, default 240
 	nonce?: bigint; // override the default timestamp-based nonce
@@ -47,6 +48,7 @@ export async function signAndSubmitProposal(
 		sellAmount: params.sellAmount,
 		minBuyAmount: params.minBuyAmount,
 		quoteBuyAmount: params.quoteBuyAmount,
+		gasLimit: params.gasLimit,
 		validUntil,
 		nonce,
 	};
@@ -60,6 +62,7 @@ export async function signAndSubmitProposal(
 		sellAmount: params.sellAmount.toString(),
 		minBuyAmount: params.minBuyAmount.toString(),
 		quoteBuyAmount: params.quoteBuyAmount.toString(),
+		gasLimit: params.gasLimit.toString(),
 		interactions: params.interactions.map((i) => ({
 			target: i.target,
 			value: i.value.toString(),

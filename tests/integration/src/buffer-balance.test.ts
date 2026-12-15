@@ -46,6 +46,7 @@ describe("GET /buffer-balance", () => {
 			status: "settled",
 			minBuyAmount: 900n,
 			quoteBuyAmount: 1000n,
+			gasLimit: 1_000_000n,
 			settlementTxHash: `0x${"a1".repeat(32)}`,
 		});
 
@@ -81,6 +82,7 @@ describe("GET /buffer-balance", () => {
 			status: "settled",
 			minBuyAmount: 900n,
 			quoteBuyAmount: 1000n,
+			gasLimit: 1_000_000n,
 			settlementTxHash: `0x${"a2".repeat(32)}`,
 		});
 
@@ -110,6 +112,7 @@ describe("GET /buffer-balance", () => {
 			status: "settled",
 			minBuyAmount: 900n,
 			quoteBuyAmount: 1000n,
+			gasLimit: 1_000_000n,
 			settlementTxHash: `0x${"a3".repeat(32)}`,
 		});
 
