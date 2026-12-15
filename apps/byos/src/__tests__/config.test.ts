@@ -17,6 +17,8 @@ describe("parseConfig", () => {
 		expect(parseConfig(base).MAX_PROPOSAL_SLIPPAGE_NATIVE).toBe("0");
 		for (const key of ["MAX_PROPOSAL_SLIPPAGE_BPS", "MAX_PROPOSAL_SLIPPAGE_NATIVE"]) {
 			expect(() => parseConfig({ ...base, [key]: "1" })).toThrow(`${key}: must be zero`);
+			for (const value of ["abc", "-1", "1.5"])
+				expect(() => parseConfig({ ...base, [key]: value })).toThrow(key);
 			expect(() => parseConfig({ ...base, [key]: "0" })).not.toThrow();
 		}
 	});

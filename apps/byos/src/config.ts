@@ -217,7 +217,7 @@ export const configSchema = z.object({
 
 const refinedConfigSchema = configSchema.superRefine((cfg, ctx) => {
 	for (const field of ["MAX_PROPOSAL_SLIPPAGE_BPS", "MAX_PROPOSAL_SLIPPAGE_NATIVE"] as const) {
-		if (BigInt(cfg[field]) !== 0n)
+		if (/^\d+$/.test(cfg[field]) && BigInt(cfg[field]) !== 0n)
 			ctx.addIssue({
 				code: z.ZodIssueCode.custom,
 				path: [field],
