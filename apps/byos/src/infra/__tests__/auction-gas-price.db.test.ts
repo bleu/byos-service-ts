@@ -31,3 +31,14 @@ describe("auction gas price", () => {
 		}
 	});
 });
+
+it("does not replace a newer auction gas price with an older replica's write", async () => {
+	const ctx = await createTestDb();
+	try {
+		await store.publishAuctionGasPrice(ctx.db, 200n, 20);
+		await store.publishAuctionGasPrice(ctx.db, 100n, 19);
+		expect(await store.latestAuctionGasPrice(ctx.db, 0n)).toBe(200n);
+	} finally {
+		await ctx.cleanup();
+	}
+});

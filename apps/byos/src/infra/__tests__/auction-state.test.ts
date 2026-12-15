@@ -28,8 +28,16 @@ describe("auction settlement context", () => {
 		expect(record.hasSettlementWrappers).toBe(true);
 		let stored: string | null = null;
 		const redis = {
-			set: async (_key: string, data: string) => {
+			eval: async (
+				_script: string,
+				_keys: number,
+				_stateKey: string,
+				_latestKey: string,
+				_id: string,
+				data: string,
+			) => {
 				stored = data;
+				return 1;
 			},
 			get: async () => stored,
 		} as unknown as Redis;

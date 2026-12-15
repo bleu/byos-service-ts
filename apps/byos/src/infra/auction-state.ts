@@ -28,7 +28,8 @@ export interface AuctionState {
  */
 export interface AuctionStateBackend {
 	get(): Promise<AuctionState | null>;
-	set(state: AuctionState): Promise<void>;
+	set(state: AuctionState): Promise<boolean>;
+	claimForwarding?(auctionId: number): Promise<boolean>;
 	clear(): Promise<void>;
 	/**
 	 * Atomically deletes the stored state only if its auctionId matches.
@@ -52,20 +53,28 @@ export function configureAuctionStateBackend(b: AuctionStateBackend): void {
  * The local copy is the fast path for the /solve replica; other replicas
  * read from the backend.
  */
-export async function setAuctionState(state: AuctionState): Promise<void> {
+export async function setAuctionState(state: AuctionState): Promise<boolean> {
+	if (backend) {
+		if ((await backend.set(state)) === false) return false;
+	} else if (current && current.auctionId > state.auctionId) return false;
 	current = state;
-	if (backend) await backend.set(state);
+	return true;
+}
+
+/** Undefined selects the bounded process-local fallback used without Redis. */
+export async function claimAuctionForwarding(auctionId: number): Promise<boolean | undefined> {
+	return backend?.claimForwarding?.(auctionId);
 }
 
 /**
  * Returns the active auction state, or null if no auction is open.
- * Fast path: uses the process-local copy when this replica owned /solve.
- * Slow path: reads from the shared backend (Redis) for other replicas.
+ * With Redis configured, always read shared state so replicas observe each
+ * other's newer auctions and cleanup. Local state is the test fallback.
  */
 export async function getAuctionState(): Promise<AuctionState | null> {
-	if (current) return current;
-	if (!backend) return null;
-	return backend.get();
+	// A replica-local copy cannot observe another replica's newer auction or cleanup.
+	if (backend) return backend.get();
+	return current;
 }
 
 /** Clears auction state locally and from the shared backend. */
@@ -100,7 +109,6 @@ export function _patchLocalGasPrice(gasPrice: bigint): void {
 
 // ── Redis backend ─────────────────────────────────────────────────────────────
 
-const AUCTION_STATE_KEY = "byos:auction:state";
 const AUCTION_TTL_SECS = 120;
 
 // Narrow serialization types — bigints become decimal strings, Maps become arrays.
@@ -248,18 +256,54 @@ function deserializeState(data: string): AuctionState {
 	};
 }
 
-export function createRedisAuctionStateBackend(redis: Redis): AuctionStateBackend {
+export function createRedisAuctionStateBackend(
+	redis: Redis,
+	keyPrefix = "byos:auction",
+): AuctionStateBackend {
+	const stateKey = `${keyPrefix}:state`;
+	const latestKey = `${keyPrefix}:latest-id`;
 	return {
 		async get() {
-			const data = await redis.get(AUCTION_STATE_KEY);
+			const data = await redis.get(stateKey);
 			if (!data) return null;
 			return deserializeState(data);
 		},
 		async set(state) {
-			await redis.set(AUCTION_STATE_KEY, serializeState(state), "EX", AUCTION_TTL_SECS);
+			const accepted = await redis.eval(
+				`
+    local latest = redis.call('GET', KEYS[2])
+    if latest and tonumber(latest) > tonumber(ARGV[1]) then return 0 end
+    redis.call('SET', KEYS[2], ARGV[1])
+    redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+    return 1
+   `,
+				2,
+				stateKey,
+				latestKey,
+				String(state.auctionId),
+				serializeState(state),
+				String(AUCTION_TTL_SECS),
+			);
+			return accepted === 1;
+		},
+		async claimForwarding(auctionId) {
+			return (
+				(await redis.eval(
+					`
+    local latest = redis.call('GET', KEYS[1])
+    if latest and tonumber(latest) > tonumber(ARGV[1]) then return 0 end
+    if redis.call('SET', KEYS[2], '1', 'EX', '600', 'NX') then return 1 end
+    return 0
+   `,
+					2,
+					latestKey,
+					`${keyPrefix}:forwarded:${auctionId}`,
+					String(auctionId),
+				)) === 1
+			);
 		},
 		async clear() {
-			await redis.del(AUCTION_STATE_KEY);
+			await redis.del(stateKey);
 		},
 		async clearIfOwned(auctionId) {
 			// Lua script: atomically delete only if the stored auctionId matches.
@@ -275,7 +319,7 @@ export function createRedisAuctionStateBackend(redis: Redis): AuctionStateBacken
 				end
 				return 0
 			`;
-			await redis.eval(script, 1, AUCTION_STATE_KEY, String(auctionId));
+			await redis.eval(script, 1, stateKey, String(auctionId));
 		},
 	};
 }

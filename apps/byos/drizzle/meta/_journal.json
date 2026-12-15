@@ -176,6 +176,13 @@
 			"when": 1797200000000,
 			"tag": "0024_escrow_incidents",
 			"breakpoints": true
+		},
+		{
+			"idx": 25,
+			"version": "7",
+			"when": 1797300000000,
+			"tag": "0025_auction_price_order",
+			"breakpoints": true
 		}
 	]
 }

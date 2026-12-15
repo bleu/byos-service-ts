@@ -17,6 +17,7 @@ import {
 import type { ValidateProposal } from "../../domain/validator.js";
 import {
 	auctionOrderToRecord,
+	claimAuctionForwarding,
 	clearAuctionStateIfOwned,
 	setAuctionState,
 } from "../auction-state.js";
@@ -52,6 +53,44 @@ const U64_MAX = 2n ** 64n - 1n;
 export function createSolveRoute(config: SolveConfig) {
 	const app = new Hono();
 	const log = config.logger?.child({ component: "solve" });
+	const forwarded = new Map<number, number>();
+	async function forwardAuction(raw: unknown, auctionId: number | null, deadline: string) {
+		if (!config.subsolvingEndpoints?.length) return;
+		if (auctionId !== null) {
+			const shared = await claimAuctionForwarding(auctionId);
+			if (shared === false) return;
+			if (shared === undefined) {
+				const now = Date.now();
+				for (const [id, at] of forwarded) if (now - at > 600_000) forwarded.delete(id);
+				if (forwarded.has(auctionId)) return;
+				if (forwarded.size >= 1000) {
+					const first = forwarded.keys().next().value;
+					if (first !== undefined) forwarded.delete(first);
+				}
+				forwarded.set(auctionId, now);
+			}
+		}
+		const body = JSON.stringify(raw);
+		const timeout = Math.max(1, Math.min(30_000, new Date(deadline).getTime() - Date.now()));
+		for (const endpoint of config.subsolvingEndpoints) {
+			void fetch(`${endpoint}/solve`, {
+				method: "POST",
+				redirect: "error",
+				signal: AbortSignal.timeout(timeout),
+				headers: {
+					"Content-Type": "application/json",
+					Authorization: `Bearer ${config.subsolverBearer}`,
+				},
+				body,
+			})
+				.then(async (response) => {
+					await response.body?.cancel();
+					if (!response.ok)
+						log?.info({ endpoint, status: response.status }, "subsolver forward rejected");
+				})
+				.catch((err: unknown) => log?.info({ endpoint, err }, "subsolver forward failed"));
+		}
+	}
 
 	app.post("/solve", async (c) => {
 		log?.debug("/solve received");
@@ -67,44 +106,6 @@ export function createSolveRoute(config: SolveConfig) {
 		}
 		const auction = parsed.data;
 
-		// Parse the auction's gas price for scoring and publishing to auction state.
-		// A price past u64::MAX is scored with but never published to the validator:
-		// multiplying it unbounded would push every sub-solver under the escrow
-		// minimum and reject the live book — Rejected is terminal.
-		let auctionGasPrice = 0n;
-		let publishGasPrice = false;
-		try {
-			auctionGasPrice = BigInt(auction.effectiveGasPrice);
-			if (auctionGasPrice <= U64_MAX) {
-				publishGasPrice = true;
-				await store.publishAuctionGasPrice(config.db, auctionGasPrice);
-			}
-		} catch {
-			// If it doesn't parse, use 0n (no scoring impact beyond this auction)
-		}
-
-		log?.debug(
-			{ auctionId: auction.id ?? null, orderCount: auction.orders.length },
-			"/solve received",
-		);
-
-		// Forward auction to configured subsolvers (fire-and-forget).
-		if (config.subsolvingEndpoints && config.subsolvingEndpoints.length > 0) {
-			const body = JSON.stringify(raw);
-			for (const endpoint of config.subsolvingEndpoints) {
-				fetch(`${endpoint}/solve`, {
-					method: "POST",
-					headers: {
-						"Content-Type": "application/json",
-						Authorization: `Bearer ${config.subsolverBearer}`,
-					},
-					body,
-				}).catch((err: unknown) => {
-					log?.info({ endpoint, err }, "subsolver forward failed");
-				});
-			}
-		}
-
 		// Auctions without an id are quote requests: never settled, so there
 		// is nothing to attribute. A present id must be a decimal integer —
 		// Rust rejects anything else at deserialization.
@@ -117,9 +118,32 @@ export function createSolveRoute(config: SolveConfig) {
 			auctionId = parsed;
 		}
 
+		// Parse the auction's gas price for scoring and publishing to auction state.
+		// A price past u64::MAX is scored with but never published to the validator:
+		// multiplying it unbounded would push every sub-solver under the escrow
+		// minimum and reject the live book — Rejected is terminal.
+		let auctionGasPrice = 0n;
+		let publishGasPrice = false;
+		try {
+			auctionGasPrice = BigInt(auction.effectiveGasPrice);
+			if (auctionGasPrice <= U64_MAX) {
+				publishGasPrice = true;
+			}
+		} catch {
+			// If it doesn't parse, use 0n (no scoring impact beyond this auction)
+		}
+
+		log?.debug(
+			{ auctionId: auction.id ?? null, orderCount: auction.orders.length },
+			"/solve received",
+		);
+
 		// Collect order UIDs from auction
 		const orderUids = auction.orders.map((o) => o.uid);
 		if (orderUids.length === 0) {
+			if (publishGasPrice && auctionId !== null)
+				await store.publishAuctionGasPrice(config.db, auctionGasPrice, auctionId);
+			await forwardAuction(raw, auctionId, auction.deadline);
 			// No orders → return immediately. We haven't set any state for this
 			// auction, so there's nothing to clear. A real auction's state (if any)
 			// must not be wiped by an unrelated empty request.
@@ -138,7 +162,10 @@ export function createSolveRoute(config: SolveConfig) {
 					.map(([addr, t]) => [addr.toLowerCase(), BigInt(t.referencePrice ?? 0)]),
 			);
 			const gasPrice = publishGasPrice ? auctionGasPrice : 0n;
-			await setAuctionState({ auctionId, orders, prices, gasPrice });
+			if (!(await setAuctionState({ auctionId, orders, prices, gasPrice })))
+				return c.json({ solutions: [] } satisfies SolveResponse);
+			if (publishGasPrice)
+				await store.publishAuctionGasPrice(config.db, auctionGasPrice, auctionId);
 
 			// Reset the escrow balance cache for the new auction, then prefetch
 			// balances for all known sub-solvers in one multicall so the competition
@@ -147,6 +174,8 @@ export function createSolveRoute(config: SolveConfig) {
 			const subSolvers = await store.allSubSolvers(config.db);
 			void config.validator.prefetchBalances?.(subSolvers);
 		}
+
+		await forwardAuction(raw, auctionId, auction.deadline);
 
 		// Keep the competition window open, then leave time to select and respond.
 		const snapshotDeadlineMs =

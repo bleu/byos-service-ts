@@ -24,6 +24,7 @@ export const serviceState = pgTable(
 	"service_state",
 	{
 		id: integer().primaryKey().default(1),
+		latestAuctionId: bigint("latest_auction_id", { mode: "number" }),
 		latestAuctionGasPrice: text("latest_auction_gas_price"),
 		latestAuctionGasPriceAt: timestamp("latest_auction_gas_price_at", { withTimezone: true }),
 	},

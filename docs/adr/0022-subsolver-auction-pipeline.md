@@ -46,3 +46,19 @@ response at this boundary and preserve the normal SDK for polling and metadata.
   across newer auctions instead of bounding it.
 - **FIFO auction history:** spends the current window processing expired opportunities.
 - **One fixed timeout without a deadline:** a bounded call can still finish too late.
+
+## Forwarding and replica state safety
+
+Forward an identified auction at most once per forwarding retention window across
+replicas. Redis owns that claim; the process-local fallback is bounded and used
+without a shared backend. Quote requests without an auction ID retain independent
+forwarding. Never follow a configured endpoint's redirects, and bound each outgoing
+request by the remaining deadline and a 30-second maximum. Cancel response bodies
+because forwarding does not consume route responses.
+
+Redis rejects older auction-state writes atomically and retains the latest ID after
+state cleanup. Always read shared state when Redis is configured; a local copy cannot
+observe a different replica's new auction. Guard the shared database gas price by
+auction ID too. This avoids a delayed old request replacing a newer price after its
+state write has already been superseded. Retry and selection semantics remain separate
+from the once-only forwarding claim.

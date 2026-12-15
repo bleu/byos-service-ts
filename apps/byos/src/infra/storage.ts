@@ -44,18 +44,28 @@ export function shouldRetry(error: StoreError): boolean {
 // --- Shared replica state ---
 
 /** Publishes the valid auction price that validators use on every replica. */
-export async function publishAuctionGasPrice(db: Db, gasPrice: bigint): Promise<void> {
+export async function publishAuctionGasPrice(
+	db: Db,
+	gasPrice: bigint,
+	auctionId?: number,
+): Promise<void> {
 	await db
 		.insert(serviceState)
 		.values({
 			id: 1,
 			latestAuctionGasPrice: gasPrice.toString(),
+			...(auctionId === undefined ? {} : { latestAuctionId: auctionId }),
 			latestAuctionGasPriceAt: sql`now()`,
 		})
 		.onConflictDoUpdate({
 			target: serviceState.id,
+			setWhere:
+				auctionId === undefined
+					? undefined
+					: sql`${serviceState.latestAuctionId} IS NULL OR ${serviceState.latestAuctionId} <= ${auctionId}`,
 			set: {
 				latestAuctionGasPrice: gasPrice.toString(),
+				...(auctionId === undefined ? {} : { latestAuctionId: auctionId }),
 				latestAuctionGasPriceAt: sql`now()`,
 			},
 		});
