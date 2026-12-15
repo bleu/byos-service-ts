@@ -108,7 +108,7 @@ addresses alone misses native-marker orders. Hooks do not remove this risk.
 The Trampoline's ability to execute equal-address routes is unchanged. Its
 route-output floor alone does not establish that BYOS's encoded payout is safe.
 
-## Gas policy review for COW-1371
+## Operator transaction gas headroom
 
 Keep the current sell-side declared gas-cut encoding and signed-allowance pricing.
 Open PR #128 proposes a different sell-order clearing-price mechanism using older
