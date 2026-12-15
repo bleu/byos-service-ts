@@ -257,6 +257,10 @@ allows `tag:ci-bleu` to reach SSH on `tag:bleu-shared`; do not assign the broade
 `tag:bleu-shared` identity to the runner. See the
 [official federation guide](https://tailscale.com/docs/features/workload-identity-federation).
 Missing identity variables fail before SSH with a configuration error.
+A diagnostic step then reports, without listing tailnet peers, whether the
+deploy host is in the runner's netmap, answers `tailscale ping`, and accepts TCP 22.
+SSH verification retries five times with a 30s connect timeout, because a freshly
+joined runner can take several seconds to receive its netmap and a path to the host.
 
 Both production and staging deploy automatically. `.github/ssh_known_hosts` pins the
 Generic's ED25519 host key under the `bleu-generic-deploy` alias, verified through
