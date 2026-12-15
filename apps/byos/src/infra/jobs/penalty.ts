@@ -84,6 +84,29 @@ function bufferBatchFromSourceId(sourceId: string): BufferBatch | null {
 	return { subSolver: subSolver as Address, entryIds };
 }
 
+/** Best-effort Slack alert; the operation stays parked until resume-debit runs. */
+async function notifyExhaustedDebit(
+	config: PenaltyWorkerConfig,
+	operationId: number,
+	subSolver: Address,
+	amount: bigint,
+	error: string,
+): Promise<void> {
+	if (!config.notifyIncident) return;
+	const text = [
+		"Escrow debit retry budget exhausted: manual reconciliation required",
+		`Sub-solver: ${subSolver}`,
+		`Operation: ${operationId}`,
+		`Requested amount (native-token wei): ${amount}`,
+		`Last error: ${error}`,
+	].join("\n");
+	try {
+		await config.notifyIncident(text, `debit-exhausted-${operationId}-${Date.now()}`);
+	} catch (err) {
+		config.logger.error({ err, operationId }, "debit exhaustion alert deferred");
+	}
+}
+
 /**
  * Performs one operation under its Postgres lease. The stored raw transaction
  * is deliberately the sole broadcast input after the first signature.
@@ -177,13 +200,12 @@ async function durableDebit(
 		}
 		throw new Error(`debit tx ${transactionHash} outcome is not yet known`);
 	} catch (e) {
-		await store.recordDebitFailure(
-			db,
-			claimed.id,
-			owner,
-			e instanceof Error ? e.message : String(e),
-		);
-		logger.warn({ err: e, operationId: claimed.id }, "durable debit deferred");
+		const error = e instanceof Error ? e.message : String(e);
+		await store.recordDebitFailure(db, claimed.id, owner, error);
+		if ((await store.debitOperationStatus(db, claimed.id)) === "needs_reconciliation") {
+			logger.error({ err: e, operationId: claimed.id }, "debit retry budget exhausted");
+			await notifyExhaustedDebit(config, claimed.id, subSolver, claimed.amount, error);
+		} else logger.warn({ err: e, operationId: claimed.id }, "durable debit deferred");
 		return null;
 	}
 }

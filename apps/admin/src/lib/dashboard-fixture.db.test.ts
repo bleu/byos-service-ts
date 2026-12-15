@@ -7,7 +7,6 @@ import {
 	getOverviewStats,
 	getPendingPenaltiesCount,
 	getProposalDetail,
-	getRecordedPenaltyBalances,
 	getSubsolverStats,
 	listProposals,
 } from "./queries.js";
@@ -118,28 +117,4 @@ describe("dashboard fixture", () => {
 			await client.end();
 		}
 	});
-});
-
-it("shows recorded pending penalties without counting closed sources or aggregate parents", async () => {
-	const context = await createTestDb();
-	const client = postgres(context.url);
-	const db = drizzle(client, { schema });
-	const address = "0x1111111111111111111111111111111111111111";
-	const reason = `0x${"22".repeat(32)}`;
-	try {
-		await client`INSERT INTO debit_operations (source_kind, source_id, sub_solver, amount, reason, status) VALUES
-   ('revert', 'dashboard:1', ${address}, '100', ${reason}, 'pending'),
-   ('non-settlement', 'dashboard:2', ${address}, '50', ${reason}, 'needs_reconciliation'),
-   ('revert', 'dashboard:3', ${address}, '999', ${reason}, 'completed'),
-   ('penalty-batch', 'dashboard:parent', ${address}, '10000', ${reason}, 'pending')`;
-		expect(await getRecordedPenaltyBalances(db, address)).toEqual([
-			{ subSolver: address, amount: "150", sources: 2 },
-		]);
-		expect(
-			await getRecordedPenaltyBalances(db, "0x2222222222222222222222222222222222222222"),
-		).toEqual([]);
-	} finally {
-		await client.end();
-		await context.cleanup();
-	}
 });

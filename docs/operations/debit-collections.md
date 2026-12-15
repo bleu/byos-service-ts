@@ -70,13 +70,3 @@ The database pool requires at least three connections for independent durable wr
 while source and control locks are held. VALIDATION_CONCURRENCY enforces that minimum.
 Stop old workers before applying migration 0024. Historical shortfalls are not backfilled
 as new automatic pause incidents. No automatic freeze or unfreeze is introduced.
-
-The buffer-balance API reports pendingPenaltyBalance separately from retained delivery
-slippage. The admin incident page also lists recorded pending source totals per address;
-it excludes completed sources and aggregate parent amounts to prevent double counting.
-Eligible abandonment evidence before ledger insertion is included in admission/API
-accounting, while the admin recorded-source list begins when its source is persisted.
-
-An exhausted debit recovery budget creates a manual-reconciliation alert without
-requesting a pause. Unsigned or uncertain failures have no confirmed block evidence;
-do not invent receipt fields. Confirmed reverted debit alerts retain their full evidence.

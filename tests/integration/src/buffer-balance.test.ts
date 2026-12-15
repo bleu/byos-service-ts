@@ -33,7 +33,6 @@ describe("GET /buffer-balance", () => {
 		const { status, body } = await getBufferBalance();
 		expect(status).toBe(200);
 		expect(body.outstandingBalance).toBe("0");
-		expect(body.pendingPenaltyBalance).toBe("0");
 		expect(body.threshold).toBeDefined();
 		expect(body.entries).toEqual([]);
 		expect(body.slippage).toEqual({ positiveAmount: "0", negativeAmount: "0", netAmount: "0" });
@@ -142,17 +141,4 @@ describe("GET /buffer-balance", () => {
 		const resp = await app.publicApp.request("/buffer-balance");
 		expect(resp.status).toBe(400);
 	});
-});
-
-it("reports pending penalties separately from delivery slippage", async () => {
-	await store.createDebitOperation(app.ctx.db, {
-		sourceKind: "revert",
-		sourceId: "buffer-api:pending",
-		subSolver: SIGNER_ACCOUNT.address,
-		amount: 123n,
-		reason: `0x${"66".repeat(32)}`,
-	});
-	const { body } = await getBufferBalance();
-	expect(body.pendingPenaltyBalance).toBe("123");
-	expect(body.slippage).toBeDefined();
 });

@@ -162,17 +162,3 @@ it("reports a reverted pause for manual recovery without signing a replacement",
 	expect(incident?.status).toBe("pause_needs_reconciliation");
 	expect(c.notify.mock.calls[0]?.[0]).toContain("pause_needs_reconciliation");
 });
-
-it("alerts an exhausted debit recovery budget without pausing escrow", async () => {
-	const op = await operation();
-	for (let attempt = 0; attempt < 10; attempt++) {
-		if (attempt > 0) await store.claimDebitOperation(ctx.db, op.id, "owner", 60);
-		await store.recordDebitFailure(ctx.db, op.id, "owner", "RPC unavailable");
-	}
-	const c = config();
-	await runEscrowIncidents(c);
-	expect(c.signPause).not.toHaveBeenCalled();
-	expect(c.notify.mock.calls[0]?.[0]).toContain("RPC unavailable");
-	const [incident] = await ctx.db.select().from(escrowIncidents);
-	expect(incident?.kind).toBe("debit_reconciliation");
-});

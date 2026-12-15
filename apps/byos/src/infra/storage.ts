@@ -27,9 +27,6 @@ import type { DebitCollection } from "../domain/penalty.js";
 import type { Proposal, SettlementOutcome } from "../domain/proposal.js";
 import type { Candidate } from "./candidate-store.js";
 import { pendingPenaltyBalance } from "./penalty-ledger.js";
-
-export { pendingPenaltyBalance };
-
 import {
 	eligibleNonSettlementPenalties,
 	RETRY_RECONCILIATION_REASON,

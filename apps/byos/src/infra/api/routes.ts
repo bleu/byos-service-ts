@@ -567,7 +567,6 @@ export function createPublicRoutes(config: RoutesConfig) {
 			outstandingBalance: outstandingBalance.toString(),
 			threshold: (config.cL / 5n).toString(),
 			slippage: await store.slippageTotals(config.db, reader),
-			pendingPenaltyBalance: (await store.pendingPenaltyBalance(config.db, reader)).toString(),
 			entries: entries.map((e) => ({
 				proposalId: e.proposalId,
 				orderUid: e.orderUid,

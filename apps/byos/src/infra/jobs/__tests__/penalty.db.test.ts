@@ -347,13 +347,19 @@ describe("revert debits", () => {
 			},
 		};
 
+		const notifyIncident = vi.fn(async (_text: string, _id: string) => {});
 		for (let tick = 0; tick < 12; tick++) {
-			await runRevertDebits({ ...config(operator), workerId: `replica-${tick}` }, new Map());
+			await runRevertDebits(
+				{ ...config(operator), workerId: `replica-${tick}`, notifyIncident },
+				new Map(),
+			);
 		}
 
 		expect((await store.getIncludingLog(ctx.db, id))?.status).toBe("settleFailed");
 		expect(signCalls).toBe(1);
 		expect(broadcasts).toBe(10);
+		expect(notifyIncident).toHaveBeenCalledTimes(1);
+		expect(notifyIncident.mock.calls[0]?.[0]).toContain("retry budget exhausted");
 	});
 
 	it("debits a settleFailed proposal and records penalty_tx_hash", async () => {

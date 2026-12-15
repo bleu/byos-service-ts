@@ -148,16 +148,3 @@ export const escrowIncidents = pgTable("escrow_incidents", {
 	createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
 });
-
-export const debitOperations = pgTable("debit_operations", {
-	id: bigserial({ mode: "number" }).primaryKey(),
-	sourceKind: text("source_kind").notNull(),
-	subSolver: text("sub_solver").notNull(),
-	amount: text().notNull(),
-	status: text().notNull(),
-});
-export const penaltyEntries = pgTable("penalty_entries", {
-	id: bigserial({ mode: "number" }).primaryKey(),
-	sourceOperationId: bigint("source_operation_id", { mode: "number" }).notNull(),
-	closed: boolean().notNull(),
-});
