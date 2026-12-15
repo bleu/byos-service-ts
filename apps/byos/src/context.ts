@@ -131,7 +131,7 @@ export async function buildContext(config: Config, logger: Logger): Promise<AppC
 	// it can never reject a proposal the validator accepts.
 	const rateLimits = rateLimitsFromConfig(config, minCollateralWei);
 
-	// TrampolineFactory is needed for EIP-712 domain construction.
+	// TrampolineFactory resolves proposal instances and exposes the API-auth domain.
 	// Required in config, so always present here.
 	const trampolineFactory = config.TRAMPOLINE_FACTORY as Address;
 

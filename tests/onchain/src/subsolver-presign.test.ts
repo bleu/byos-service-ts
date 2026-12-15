@@ -1,4 +1,4 @@
-import { byosDomain, TrampolineFactoryAbi } from "@byos/common";
+import { readByosDomain, TrampolineFactoryAbi } from "@byos/common";
 import {
 	createPublicClient,
 	createWalletClient,
@@ -108,7 +108,7 @@ describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1")("sub-solver simulation pr
 			settlement: GPV2_SETTLEMENT,
 			trampoline,
 			factory: chain.trampolineFactory,
-			domain: byosDomain(foundry.id, trampoline),
+			domain: await readByosDomain(client, trampoline),
 			signFn: (params) => wallet.signTypedData(params),
 			logger: {
 				debug() {},

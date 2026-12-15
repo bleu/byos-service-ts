@@ -41,6 +41,10 @@ Multi-sub-solver settlements would break the one-sub-solver-per-settlement-tx at
 
 ### Why the gas cut is not padded
 
+The signed-allowance pricing decision in [ADR-0028](0028-signed-execution-gas-budget.md)
+supersedes the original simulation-only gas basis. The reason for avoiding extra
+discretionary margin below still applies.
+
 A bigger cut lowers the score, which lowers CIP-85 consistency rewards; those come from a shared bucket allocated by closeness to the winner, so BYOS does not recapture what it adds to the bucket. The cut recovers gas approximately — it is sized from the auction's native price, while the weekly payout converts at an average observed over roughly an hour around the trade.
 
 ### Validation split: ingestion vs `/solve`

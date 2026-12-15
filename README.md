@@ -141,7 +141,7 @@ All configuration is via environment variables. See [`.env.example`](.env.exampl
 Required:
 - `DATABASE_URL` — PostgreSQL connection string
 - `REDIS_URL` — Redis connection string (default: `redis://localhost:6379`)
-- `CHAIN_ID` — Ethereum chain ID for EIP-712 domain
+- `CHAIN_ID` — execution network chain ID; signing uses the deployment-time chain ID returned by ERC-5267
 - `TRAMPOLINE_FACTORY` — TrampolineFactory contract address
 
 Optional (enables blockchain validation):
@@ -204,7 +204,8 @@ support for `wrappedSettle` chains.
 
 New proposals require positive decimal-string `gasLimit`, signed as the final
 `ProposalData` field after `nonce`. It bounds measured Trampoline execute-body gas;
-it is separate from the simulated full-settlement gas used for scoring and gas cuts.
+BYOS prices the full signed allowance plus simulated settlement overhead and the
+30,000 gas buffer for scoring, gas cuts, and collateral exposure.
 See [ADR-0028](docs/adr/0028-signed-execution-gas-budget.md).
 
 This schema needs a new immutable contract generation and fresh signatures. Drain
@@ -214,3 +215,11 @@ source change performs no deployment or live migration.
 
 Regenerate local artifacts with `pnpm sync:contracts /path/to/byos-contracts` after
 building/testing that checkout. Provenance is recorded in `contracts-artifacts.json`.
+
+## Proposal signing domains
+
+Proposal signers use their Trampoline instance's `eip712Domain()`, with that instance as `verifyingContract`. `readByosDomain` reads the frozen fields; `makeProposalDomainResolver` resolves the instance from the configured factory. Do not substitute the current RPC chain ID after a fork. Every proposal POST requires `subSolverAddress`, including EOA proposals, so the service can resolve the domain before verifying the signature.
+
+API read and HTTP cancellation signatures use the factory's `eip712Domain()` instead. The factory has no `domainSeparator()` hash getter; only instances expose `DOMAIN_SEPARATOR()`. The domain version (`0.1`) identifies signing compatibility rather than the BYOS application release.
+
+Roll out the instance-domain contracts, service, and sub-solvers together on a new deployment generation. Update addresses and re-sign proposals. Revoke every old-generation Escrow submitter to retire the old instances; redeploying alone does not revoke old signatures. The shared specification documents the migration procedure.

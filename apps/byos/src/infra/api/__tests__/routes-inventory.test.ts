@@ -30,6 +30,8 @@ function publicRoutes(): string[] {
 	const ctx: PublicAppContext = {
 		db: {} as any,
 		chainId: 1,
+		apiDomain: { chainId: 1 },
+		proposalDomain: async () => ({ chainId: 1 }),
 		trampolineFactory: "0x00000000000000000000000000000000000fac70" as Address,
 		maxProposalLifetimeSecs: 300,
 		cL: 10n ** 16n,

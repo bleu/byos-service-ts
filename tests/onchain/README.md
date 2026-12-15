@@ -9,6 +9,7 @@ contract.
 | Test | Status |
 |------|--------|
 | Chain fixture boots with BYOS contracts | Implemented |
+| ERC-5267 instance fields hash to the deployed DOMAIN_SEPARATOR | Implemented |
 | Sub-solver presignature simulation with real balances and approvals, no user signature | Implemented |
 | Partial fill settlement (50% + 30%) | Implemented |
 | Native-buy payout through trampoline and unwrap (full and partial fills) | Implemented |
@@ -38,13 +39,13 @@ contract.
    [byos-contracts](https://github.com/bleu/byos-contracts)). The HooksTrampoline
    bytecode is in `artifacts/HooksTrampoline.json`.
 
-   Regenerate the Escrow artifact from the contracts submodule pinned by
-   offline-mode when its embedded Trampoline interface changes:
+   `contracts-artifacts.json` records the shared source revision for the Trampoline
+   ABI, signing vectors, and Escrow bytecode. Regenerate them together from a clean
+   contracts checkout so its embedded factory and Trampoline stay consistent:
 
    ```sh
-   forge build --root offline-mode/modules/byos-contracts
-   jq '{abi, bytecode}' offline-mode/modules/byos-contracts/out/Escrow.sol/Escrow.json > tests/onchain/artifacts/Escrow.json
-   pnpm exec biome format --write tests/onchain/artifacts/Escrow.json
+   forge test --root "$BYOS_CONTRACTS_DIR" --match-contract Eip712Vectors
+   pnpm sync:contracts "$BYOS_CONTRACTS_DIR"
    ```
 
 ## Running

@@ -9,6 +9,13 @@ only an ABI can leave local chain fixtures executing an older contract generatio
 The previous Rust/submodule workflow is superseded by this repository's vendored
 TypeScript ABI, test vectors and Escrow artifact.
 
+## TypeScript implementation
+
+This repository vendors TypeScript ABIs, contract-generated signing vectors, and
+an Escrow artifact that embeds the factory and Trampoline. Domain introspection
+is tested against the deployed instance's separator. The original Rust submodule
+workflow is superseded by the generation procedure below.
+
 ## Decision
 
 `contracts-artifacts.json` records one source repository and commit for generated

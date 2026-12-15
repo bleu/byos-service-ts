@@ -7,14 +7,15 @@ import {
 } from "../byos.js";
 
 vi.mock("@byos/common", () => ({
-	byosDomain: vi.fn(),
+	readByosDomain: vi.fn(),
+	makeProposalDomainResolver: vi.fn(() => vi.fn()),
 	signProposal: vi.fn().mockResolvedValue("0x1234"),
 	signReadAuth: vi.fn().mockResolvedValue("0x1234"),
 	signCancellation: vi.fn().mockResolvedValue("0x1234"),
 }));
 
 const params = {
-	walletClient: {} as WalletClient,
+	walletClient: { account: { address: `0x${"44".repeat(20)}` } } as WalletClient,
 	orderUid: `0x${"11".repeat(56)}`,
 	sellToken: `0x${"22".repeat(20)}` as Address,
 	buyToken: `0x${"33".repeat(20)}` as Address,

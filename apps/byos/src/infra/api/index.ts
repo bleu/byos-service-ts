@@ -1,7 +1,7 @@
-import type { Eip1271Verifier } from "@byos/common";
+import type { Eip1271Verifier, ProposalDomainResolver } from "@byos/common";
 import { Hono } from "hono";
 import type { Logger } from "pino";
-import type { Address } from "viem";
+import type { Address, TypedDataDomain } from "viem";
 import type { Db } from "../../db/index.js";
 import type { AuditEvent } from "../../domain/audit.js";
 import type { BalanceCache } from "../../domain/balance-cache.js";
@@ -49,6 +49,8 @@ export interface AppContext {
  * listener is driver-facing and never rate limited, so it does not carry these.
  */
 export interface PublicAppContext extends AppContext {
+	apiDomain: TypedDataDomain;
+	proposalDomain: ProposalDomainResolver;
 	proposalLimits?: ProposalPayloadLimits;
 	/** Defaults to the allowAll stub, so tests need no Redis. */
 	rateLimiter?: RateLimiter;
@@ -65,8 +67,8 @@ export interface PublicAppContext extends AppContext {
 	subsolverWhitelist?: Set<string> | null;
 	/**
 	 * EIP-1271 contract signature verifier. Required to serve proposals from
-	 * contract sub-solvers. When absent, any proposal carrying `subSolverAddress`
-	 * that fails ECDSA is rejected with 503 Eip1271NotAvailable. See ADR-0020.
+	 * contract sub-solvers. When absent, any proposal whose ECDSA recovery
+	 * does not match its declared address is rejected with 503 Eip1271NotAvailable. See ADR-0020.
 	 */
 	verifyEip1271?: Eip1271Verifier;
 }
@@ -94,6 +96,8 @@ export function createPublicApp(ctx: PublicAppContext): Hono {
 
 	const routes = createPublicRoutes({
 		proposalLimits: ctx.proposalLimits,
+		apiDomain: ctx.apiDomain,
+		proposalDomain: ctx.proposalDomain,
 		db: ctx.db,
 		chainId: ctx.chainId,
 		trampolineFactory: ctx.trampolineFactory,

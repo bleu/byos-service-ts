@@ -1,5 +1,5 @@
 import type { Address, Hex } from "viem";
-import { createWalletClient, http, keccak256 } from "viem";
+import { createWalletClient, hashDomain, http, keccak256 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { foundry } from "viem/chains";
 import { describe, expect, it } from "vitest";
@@ -62,6 +62,22 @@ describe("EIP-712", () => {
 
 	describe("contract test vectors", () => {
 		const domain = byosDomain(vectors.domain.chainId, vectors.domain.verifyingContract as Address);
+
+		it("domain fields reproduce the contract-provided separator", () => {
+			expect(
+				hashDomain<Record<string, unknown>>({
+					domain,
+					types: {
+						EIP712Domain: [
+							{ name: "name", type: "string" },
+							{ name: "version", type: "string" },
+							{ name: "chainId", type: "uint256" },
+							{ name: "verifyingContract", type: "address" },
+						],
+					},
+				}),
+			).toBe(vectors.domain.domainSeparator);
+		});
 
 		for (const [i, vector] of vectors.vectors.entries()) {
 			it(`vector ${i}: interactions hash matches`, () => {
