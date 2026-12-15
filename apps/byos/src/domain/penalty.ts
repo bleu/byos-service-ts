@@ -18,11 +18,14 @@ export type DebitOutcome = ({ status: "succeeded" } & DebitCollection) | "revert
 /** The chain edge the penalty loop drives — Rust's DebitEscrow trait. */
 export interface DebitEscrow {
 	settlementCost(txHash: Hex): Promise<bigint>;
+	/** Production operators reserve a nonce durably before signing. */
+	nonceContext?: () => Promise<{ key: string; pendingNonce: number }>;
 	/** Sign without broadcasting. The worker durably records these exact bytes first. */
 	signDebit: (
 		subSolver: Address,
 		amount: bigint,
 		reason: Hex,
+		nonce?: number,
 	) => Promise<{ rawTransaction: Hex; hash: Hex }>;
 	/** Broadcast previously persisted bytes; callers must never construct a replacement transaction. */
 	broadcastSignedDebit: (rawTransaction: Hex) => Promise<Hex>;

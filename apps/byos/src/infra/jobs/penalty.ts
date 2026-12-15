@@ -103,7 +103,14 @@ async function durableDebit(
 	let transactionHash = claimed.transactionHash;
 	try {
 		if (!rawTransaction || !transactionHash) {
-			const signed = await operator.signDebit(subSolver, claimed.amount, claimed.reason);
+			const context = await operator.nonceContext?.();
+			const nonce = context
+				? await store.reserveOperatorNonce(db, claimed.id, owner, context.key, context.pendingNonce)
+				: undefined;
+			const signed =
+				nonce === undefined
+					? await operator.signDebit(subSolver, claimed.amount, claimed.reason)
+					: await operator.signDebit(subSolver, claimed.amount, claimed.reason, nonce);
 			if (
 				!(await store.persistSignedDebit(db, claimed.id, owner, signed.rawTransaction, signed.hash))
 			) {
@@ -516,41 +523,12 @@ export async function runBufferDebits(
 	}
 
 	for (const subSolver of affectedSubSolvers) {
-		let balance: bigint;
-		try {
-			balance = await store.outstandingBufferBalance(db, subSolver);
-		} catch (e) {
-			logger.error({ err: e, subSolver }, "buffer: failed to read outstanding balance");
-			continue;
-		}
-
-		// Buffer slash threshold: a fixed fraction of MIN_COLLATERAL.
-		// Deliberately simpler than per-proposal scaling — the buffer accumulates
-		// across many orders and a per-order sum would require joining all entries.
-		if (balance <= minCollateral / 5n) continue;
-
-		const entries = await store.unclearedBufferEntries(db, subSolver);
-		const entryIds = entries.map((entry) => entry.id);
-		const sourceId = `subsolver:${subSolver.toLowerCase()}:entries:${entryIds.join(",")}`;
-		const reason = keccak256(`0x${subSolver.slice(2)}${"00".repeat(12)}` as Hex);
-
-		// Create the event before marking its entries. A crash at any later
-		// point is recoverable through openDebitOperations above.
-		await store.createDebitOperation(db, {
-			sourceKind: "buffer",
-			sourceId,
-			subSolver,
-			amount: balance,
-			reason,
-		});
-
-		// (a) Mark this precise batch in-flight before the chain call.
-		try {
-			await store.markBufferEntriesInFlight(db, subSolver, entryIds);
-		} catch (e) {
-			logger.error({ err: e, subSolver }, "buffer: failed to mark entries in-flight");
-			continue;
-		}
+		const operation = await store.reserveBufferBatch(db, subSolver, minCollateral / 5n);
+		if (!operation) continue;
+		const batch = bufferBatchFromSourceId(operation.sourceId);
+		if (!batch) throw new Error("Invalid reserved buffer batch");
+		const { entryIds } = batch;
+		const { sourceId, reason, amount: balance } = operation;
 
 		// (b) Sign/persist/broadcast exactly once. Failed attempts stay in-flight
 		// until the durable operation is retried or explicitly reconciled.

@@ -1,10 +1,11 @@
 import type { RejectionReason, Status } from "@byos/common";
 import { and, desc, eq, inArray, notExists, or, sql } from "drizzle-orm";
-import type { Address, Hex } from "viem";
+import { type Address, type Hex, keccak256, parseTransaction } from "viem";
 import type { Db } from "../db/index.js";
 import {
 	bufferEntries,
 	debitOperations,
+	operatorNonces,
 	proposals,
 	proposalsLog,
 	serviceState,
@@ -962,7 +963,10 @@ export async function fetchInflightDataBySubSolver(
 			.select({ nativeTokenAmount: bufferEntries.nativeTokenAmount })
 			.from(bufferEntries)
 			.where(
-				and(eq(bufferEntries.subSolver, subSolver.toLowerCase()), eq(bufferEntries.cleared, false)),
+				and(
+					eq(bufferEntries.subSolver, subSolver.toLowerCase()),
+					sql`${bufferEntries.clearTxHash} IS NULL`,
+				),
 			),
 	]);
 
@@ -1258,9 +1262,15 @@ export async function insertBufferEntry(
 			gap: entry.gap,
 			nativeTokenAmount: entry.nativeTokenAmount,
 		})
+		.onConflictDoNothing({ target: bufferEntries.proposalId })
 		.returning({ id: bufferEntries.id });
-	// biome-ignore lint/style/noNonNullAssertion: INSERT RETURNING always yields one row
-	return result[0]!.id;
+	if (result[0]) return result[0].id;
+	const [existing] = await db
+		.select({ id: bufferEntries.id })
+		.from(bufferEntries)
+		.where(eq(bufferEntries.proposalId, entry.proposalId));
+	if (!existing) throw new Error("Buffer entry disappeared after insertion");
+	return existing.id;
 }
 
 /** Returns all subsolver addresses that have uncleared buffer entries. */
@@ -1391,3 +1401,99 @@ export async function clearBufferEntries(
 
 /** Explicit, evidence-backed liabilities; proposal loss is not eligibility. */
 export const pendingPenalties = eligibleNonSettlementPenalties;
+
+/** Allocate once per operation, including after crashes before signing. */
+export async function reserveOperatorNonce(
+	db: Db,
+	operationId: number,
+	owner: string,
+	key: string,
+	pendingNonce: number,
+): Promise<number> {
+	return db.transaction(async (tx) => {
+		await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`operator:${key}`}, 0))`);
+		const [operation] = await tx
+			.select()
+			.from(debitOperations)
+			.where(eq(debitOperations.id, operationId))
+			.for("update");
+		if (
+			!operation ||
+			operation.leaseOwner !== owner ||
+			!operation.leaseExpiresAt ||
+			operation.leaseExpiresAt.getTime() <= Date.now()
+		)
+			throw new Error("Debit operation lease expired before nonce allocation");
+		if (operation.operatorNonce !== null) {
+			if (operation.operatorKey !== key)
+				throw new Error("Operator identity changed for reserved nonce");
+			return operation.operatorNonce;
+		}
+		const [counter] = await tx.select().from(operatorNonces).where(eq(operatorNonces.id, key));
+		let nonce = Math.max(pendingNonce, counter?.nextNonce ?? 0);
+		// Preserve nonce space of transactions signed by the previous binary, including
+		// bytes persisted before broadcast. Every database controls one chain/operator.
+		if (!counter) {
+			const legacy = await tx
+				.select({ raw: debitOperations.rawTransaction })
+				.from(debitOperations)
+				.where(sql`${debitOperations.rawTransaction} IS NOT NULL`);
+			for (const row of legacy) {
+				const parsed = parseTransaction(row.raw as Hex);
+				if (parsed.nonce !== undefined) nonce = Math.max(nonce, parsed.nonce + 1);
+			}
+		}
+		if (!Number.isSafeInteger(nonce + 1))
+			throw new Error("Operator nonce is outside the safe integer range");
+		await tx
+			.insert(operatorNonces)
+			.values({ id: key, nextNonce: nonce + 1 })
+			.onConflictDoUpdate({ target: operatorNonces.id, set: { nextNonce: nonce + 1 } });
+		await tx
+			.update(debitOperations)
+			.set({ operatorKey: key, operatorNonce: nonce })
+			.where(eq(debitOperations.id, operationId));
+		return nonce;
+	});
+}
+
+/** Membership, amount and reservation commit together; inserts after the read stay unbatched. */
+export async function reserveBufferBatch(
+	db: Db,
+	subSolver: Address,
+	threshold: bigint,
+): Promise<DebitOperation | null> {
+	return db.transaction(async (tx) => {
+		const address = subSolver.toLowerCase();
+		await tx.execute(
+			sql`SELECT pg_advisory_xact_lock(hashtextextended(${`buffer:${address}`}, 0))`,
+		);
+		const entries = await tx
+			.select()
+			.from(bufferEntries)
+			.where(and(eq(bufferEntries.subSolver, address), eq(bufferEntries.cleared, false)))
+			.orderBy(bufferEntries.id)
+			.for("update");
+		const amount = entries.reduce((sum, entry) => sum + BigInt(entry.nativeTokenAmount), 0n);
+		if (!entries.length || amount <= threshold) return null;
+		const ids = entries.map((entry) => entry.id);
+		const sourceId = `subsolver:${address}:entries:${ids.join(",")}`;
+		const reason = keccak256(`0x${address.slice(2)}${"00".repeat(12)}` as Hex);
+		const [operation] = await tx
+			.insert(debitOperations)
+			.values({
+				sourceKind: "buffer",
+				sourceId,
+				subSolver: address,
+				amount: amount.toString(),
+				reason,
+			})
+			.returning();
+		if (!operation) throw new Error("Buffer operation insert failed");
+		await tx
+			.update(bufferEntries)
+			.set({ cleared: true, clearTxHash: null })
+			.where(inArray(bufferEntries.id, ids));
+		return rowToDebitOperation(operation);
+	});
+}

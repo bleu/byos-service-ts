@@ -30,6 +30,13 @@ export const serviceState = pgTable(
 	(table) => [check("service_state_singleton", sql`${table.id} = 1`)],
 );
 
+// --- operator nonces ---
+
+export const operatorNonces = pgTable("operator_nonces", {
+	id: text().primaryKey(),
+	nextNonce: bigint("next_nonce", { mode: "number" }).notNull(),
+});
+
 // --- debit operations ---
 
 export const debitOperations = pgTable(
@@ -49,6 +56,8 @@ export const debitOperations = pgTable(
 		attemptCount: bigint("attempt_count", { mode: "number" }).notNull().default(0),
 		lastError: text("last_error"),
 		nextRetryAt: timestamp("next_retry_at", { withTimezone: true }),
+		operatorKey: text("operator_key"),
+		operatorNonce: bigint("operator_nonce", { mode: "number" }),
 		rawTransaction: text("raw_transaction"),
 		transactionHash: text("transaction_hash"),
 		createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -56,6 +65,7 @@ export const debitOperations = pgTable(
 	},
 	(table) => [
 		uniqueIndex("debit_operations_source_idx").on(table.sourceKind, table.sourceId),
+		uniqueIndex("debit_operations_operator_nonce_idx").on(table.operatorKey, table.operatorNonce),
 		index("debit_operations_source_kind_status_idx").on(table.sourceKind, table.status),
 	],
 );
@@ -206,7 +216,7 @@ export const bufferEntries = pgTable(
 	},
 	(table) => [
 		index("buffer_entries_sub_solver_cleared_idx").on(table.subSolver, table.cleared),
-		index("buffer_entries_proposal_id_idx").on(table.proposalId),
+		uniqueIndex("buffer_entries_proposal_id_idx").on(table.proposalId),
 	],
 );
 

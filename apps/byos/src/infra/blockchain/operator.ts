@@ -38,11 +38,23 @@ export class EscrowOperator {
 		return hash;
 	}
 
+	async nonceContext(): Promise<{ key: string; pendingNonce: number }> {
+		const account = this.walletClient.account;
+		if (!account) throw new Error("escrow operator account missing");
+		const chainId = await this.publicClient.getChainId();
+		const pendingNonce = await this.publicClient.getTransactionCount({
+			address: account.address,
+			blockTag: "pending",
+		});
+		return { key: `${chainId}:${account.address.toLowerCase()}`, pendingNonce };
+	}
+
 	/** Produces stable bytes which callers must persist before broadcasting. */
 	async signDebit(
 		subSolver: Address,
 		amount: bigint,
 		reason: Hex,
+		nonce?: number,
 	): Promise<{ rawTransaction: Hex; hash: Hex }> {
 		const account = this.walletClient.account;
 		if (!account?.signTransaction) throw new Error("escrow operator cannot sign transactions");
@@ -56,6 +68,7 @@ export class EscrowOperator {
 			chain: this.walletClient.chain,
 			to: this.escrowAddress,
 			data,
+			...(nonce === undefined ? {} : { nonce }),
 		});
 		const { account: _requestAccount, chain: _requestChain, ...transaction } = request;
 		const rawTransaction = await account.signTransaction(

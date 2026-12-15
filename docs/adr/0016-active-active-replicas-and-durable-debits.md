@@ -24,3 +24,21 @@ Every chargeable event has one Postgres debit operation, protected by a unique s
 - A worker crash can delay a debit, but cannot cause a second debit for its event.
 - Buffer ledger batches are chargeable events and use the same operation protocol.
 - Fleet-wide RPC concurrency and deployment consistency remain operational concerns, outside this decision.
+
+## Replica accounting and nonce allocation
+
+Delivery entries have database-enforced proposal uniqueness. Batch membership,
+amount and reservation commit in one transaction under an address-scoped lock.
+This prevents separate snapshots from clearing uncharged entries. Reserved entries
+continue to reduce admission collateral until collection is finalized.
+
+Each operator transaction reserves a nonce in Postgres before signing. The nonce
+belongs to its operation, survives retries before signing, and cannot be allocated
+to another operation. Initial allocation accounts for legacy signed bytes that
+might not have been broadcast. A changed operator identity cannot reuse a reservation.
+This separates uniqueness across operations from the lease that owns one operation.
+
+Replicas must share Postgres, Redis, chain, Escrow and operator identity. Independent
+databases controlling the same Escrow/operator are unsupported. Stop old workers
+before migration 0021; do not mix binaries without nonce coordination. Reconcile any
+duplicate delivery rows before applying the migration; it refuses ambiguous history.
