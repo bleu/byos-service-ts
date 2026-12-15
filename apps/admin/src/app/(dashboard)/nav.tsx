@@ -7,6 +7,7 @@ const links = [
   { href: "/", label: "Overview" },
   { href: "/subsolvers", label: "Subsolvers" },
   { href: "/proposals", label: "Proposals" },
+  { href: "/escrow-incidents", label: "Escrow incidents" },
   { href: "/system", label: "System" },
 ];
 

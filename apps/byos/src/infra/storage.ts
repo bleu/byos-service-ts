@@ -6,6 +6,7 @@ import {
 	bufferEntries,
 	collateralState,
 	debitOperations,
+	escrowIncidents,
 	operatorNonces,
 	proposals,
 	proposalsLog,
@@ -171,6 +172,22 @@ export async function recordDebitCollection(
 				target: collateralState.subSolver,
 				set: { revision: sql`${collateralState.revision} + 1`, updatedAt: sql`now()` },
 			});
+		if (collection.shortfall > 0n)
+			await tx
+				.insert(escrowIncidents)
+				.values({
+					operationId: id,
+					kind: "collection_shortfall",
+					subSolver: operation.subSolver,
+					status: "pause_required",
+					details: {
+						requestedAmount: operation.amount,
+						collectedAmount: collection.collectedAmount.toString(),
+						shortfall: collection.shortfall.toString(),
+						transactionHash: operation.transactionHash,
+					},
+				})
+				.onConflictDoNothing();
 		return true;
 	});
 }

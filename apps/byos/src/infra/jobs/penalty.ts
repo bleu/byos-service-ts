@@ -5,6 +5,7 @@ import { type Address, type Hex, keccak256 } from "viem";
 import type { Db } from "../../db/index.js";
 import type { AuditEvent } from "../../domain/audit.js";
 import { bufferDebit, type DebitEscrow, revertDebit } from "../../domain/penalty.js";
+import { recordRevertedDebit, runEscrowIncidents } from "../escrow-incidents.js";
 import {
 	accumulatePenalty,
 	hasAccumulatedPenalty,
@@ -31,6 +32,7 @@ export interface PenaltyWorkerConfig {
 	minCollateral: bigint;
 	onAuditEvent: (event: AuditEvent) => void;
 	enqueueFinancialAudit?: (event: AuditEvent) => Promise<void>;
+	notifyIncident?: (text: string, id: string) => Promise<void>;
 	logger: Logger;
 	/** Unique process-instance identity used only for expiring database leases. */
 	workerId: string;
@@ -41,6 +43,7 @@ export function createPenaltyWorker(connection: Redis, config: PenaltyWorkerConf
 	return new Worker(
 		"penalty",
 		async () => {
+			await runEscrowIncidents(config);
 			await runRevertDebits(config, attempts);
 			await runNonSettlementDebits(config, attempts);
 			await runBufferDebits(config, attempts);
@@ -132,6 +135,7 @@ async function durableDebit(
 		});
 		if (outcome && outcome !== "reverted") {
 			if (!(await store.recordDebitCollection(db, claimed.id, owner, outcome))) return null;
+			await runEscrowIncidents(config);
 			return {
 				hash: transactionHash,
 				operationId: claimed.id,
@@ -141,7 +145,10 @@ async function durableDebit(
 				shortfall: outcome.shortfall,
 			};
 		}
-		if (outcome === "reverted") throw new Error(`debit tx ${transactionHash} reverted`);
+		if (outcome === "reverted") {
+			await recordRevertedDebit(config, claimed.id, owner, transactionHash);
+			return null;
+		}
 
 		const broadcastHash = await operator.broadcastSignedDebit(rawTransaction);
 		if (broadcastHash.toLowerCase() !== transactionHash.toLowerCase()) {
@@ -154,6 +161,7 @@ async function durableDebit(
 		if (broadcastOutcome && broadcastOutcome !== "reverted") {
 			if (!(await store.recordDebitCollection(db, claimed.id, owner, broadcastOutcome)))
 				return null;
+			await runEscrowIncidents(config);
 			return {
 				hash: transactionHash,
 				operationId: claimed.id,
@@ -163,7 +171,10 @@ async function durableDebit(
 				shortfall: broadcastOutcome.shortfall,
 			};
 		}
-		if (broadcastOutcome === "reverted") throw new Error(`debit tx ${transactionHash} reverted`);
+		if (broadcastOutcome === "reverted") {
+			await recordRevertedDebit(config, claimed.id, owner, transactionHash);
+			return null;
+		}
 		throw new Error(`debit tx ${transactionHash} outcome is not yet known`);
 	} catch (e) {
 		await store.recordDebitFailure(

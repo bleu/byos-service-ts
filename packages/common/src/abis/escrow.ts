@@ -1,6 +1,15 @@
 export const EscrowAbi = [
 	{
 		type: "function",
+		name: "paused",
+		inputs: [],
+		outputs: [{ name: "_paused", type: "bool" }],
+		stateMutability: "view",
+	},
+	{ type: "function", name: "pause", inputs: [], outputs: [], stateMutability: "nonpayable" },
+	{ type: "function", name: "unpause", inputs: [], outputs: [], stateMutability: "nonpayable" },
+	{
+		type: "function",
 		name: "effectiveBalance",
 		inputs: [{ name: "_subSolver", type: "address" }],
 		outputs: [{ name: "_effectiveBalance", type: "uint256" }],

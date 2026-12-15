@@ -318,3 +318,21 @@ export const collateralState = pgTable("collateral_state", {
 	revision: bigint({ mode: "number" }).notNull().default(1),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const escrowIncidents = pgTable("escrow_incidents", {
+	id: bigserial({ mode: "number" }).primaryKey(),
+	operationId: bigint("operation_id", { mode: "number" })
+		.notNull()
+		.unique()
+		.references(() => debitOperations.id),
+	kind: text().notNull(),
+	subSolver: text("sub_solver").notNull(),
+	status: text().notNull(),
+	details: jsonb().notNull(),
+	notificationKey: text("notification_key").notNull().default(""),
+	pauseOperationId: bigint("pause_operation_id", { mode: "number" }).references(
+		() => debitOperations.id,
+	),
+	createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+	updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

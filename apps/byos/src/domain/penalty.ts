@@ -17,6 +17,18 @@ export type DebitOutcome = ({ status: "succeeded" } & DebitCollection) | "revert
 
 /** The chain edge the penalty loop drives — Rust's DebitEscrow trait. */
 export interface DebitEscrow {
+	paused?: () => Promise<boolean>;
+	signPause?: (nonce?: number) => Promise<{ rawTransaction: Hex; hash: Hex }>;
+	transactionOutcome?: (hash: Hex) => Promise<"succeeded" | "reverted" | null>;
+	transactionEvidence?: (hash: Hex) => Promise<{
+		transactionHash: Hex;
+		blockNumber: string;
+		blockTimestamp: string;
+		calldata: Hex;
+		from: Address;
+		to: Address | null;
+	}>;
+
 	settlementCost(txHash: Hex): Promise<bigint>;
 	effectiveBalance?: (subSolver: Address) => Promise<bigint>;
 	/** Production operators reserve a nonce durably before signing. */

@@ -169,6 +169,13 @@
 			"when": 1797100000000,
 			"tag": "0023_penalty_ledger",
 			"breakpoints": true
+		},
+		{
+			"idx": 24,
+			"version": "7",
+			"when": 1797200000000,
+			"tag": "0024_escrow_incidents",
+			"breakpoints": true
 		}
 	]
 }

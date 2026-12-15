@@ -1,6 +1,12 @@
 import { and, count, desc, eq, gte, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import type { Db } from "./db";
-import { auditEvents, bufferEntries, proposalsLog, settlementAttempts } from "./schema";
+import {
+	auditEvents,
+	bufferEntries,
+	escrowIncidents,
+	proposalsLog,
+	settlementAttempts,
+} from "./schema";
 
 export interface DateRange {
 	from: Date;
@@ -325,4 +331,13 @@ export async function getPendingPenaltiesCount(db: Db): Promise<number> {
 		.from(settlementAttempts)
 		.where(eq(settlementAttempts.status, "eligible"));
 	return (row?.count ?? 0) + (nonSettlement?.count ?? 0);
+}
+
+export async function getEscrowIncidents(db: Db, subSolver?: string) {
+	return db
+		.select()
+		.from(escrowIncidents)
+		.where(subSolver ? eq(escrowIncidents.subSolver, subSolver.trim().toLowerCase()) : undefined)
+		.orderBy(desc(escrowIncidents.createdAt))
+		.limit(100);
 }
