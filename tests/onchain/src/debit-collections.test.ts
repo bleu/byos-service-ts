@@ -26,7 +26,7 @@ import { runNonSettlementDebits } from "../../../apps/byos/src/infra/jobs/penalt
 import { recordSettlementNotification } from "../../../apps/byos/src/infra/settlement-attempts.js";
 import * as store from "../../../apps/byos/src/infra/storage.js";
 import { createTestDb } from "../../../apps/byos/test/setup.js";
-import artifact from "../artifacts/debit-collections-escrow.json" with { type: "json" };
+import artifact from "../artifacts/Escrow.json" with { type: "json" };
 
 const account = privateKeyToAccount(
 	"0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
@@ -94,7 +94,7 @@ describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1")(
 					const deployment = await client.waitForTransactionReceipt({
 						hash: await wallet.deployContract({
 							abi: artifact.abi as Abi,
-							bytecode: artifact.bytecode as Hex,
+							bytecode: artifact.bytecode.object as Hex,
 							args: [
 								0,
 								account.address,
@@ -270,7 +270,7 @@ describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1")(
 			const receipt = await client.waitForTransactionReceipt({
 				hash: await wallet.deployContract({
 					abi: artifact.abi as Abi,
-					bytecode: artifact.bytecode as Hex,
+					bytecode: artifact.bytecode.object as Hex,
 					args: [
 						0,
 						account.address,

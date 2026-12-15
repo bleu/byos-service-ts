@@ -35,11 +35,16 @@ export class EscrowValidator implements ValidateProposal {
 	async prefetchBalances(addresses: Address[]): Promise<void> {
 		if (addresses.length === 0) return;
 		try {
+			const epochs = await Promise.all(
+				addresses.map(async (address) => (await this.readEpoch?.(address)) ?? "0"),
+			);
 			const balances = await this.readBalanceBatch(addresses);
 			for (const [i, address] of addresses.entries()) {
 				const balance = balances[i];
 				if (balance != null) {
-					const key = `${address.toLowerCase()}:${(await this.readEpoch?.(address)) ?? "0"}`;
+					const epoch = epochs[i] ?? "0";
+					if (epoch !== ((await this.readEpoch?.(address)) ?? "0")) continue;
+					const key = `${address.toLowerCase()}:${epoch}`;
 					this.cache.set(key, Promise.resolve(balance));
 				}
 			}

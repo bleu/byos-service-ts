@@ -1,6 +1,13 @@
 import type { RejectionReason, Status } from "@byos/common";
 import { and, desc, eq, inArray, notExists, or, sql } from "drizzle-orm";
-import { type Address, type Hex, keccak256, parseTransaction } from "viem";
+import {
+	type Address,
+	type Hex,
+	keccak256,
+	parseTransaction,
+	recoverTransactionAddress,
+	type TransactionSerialized,
+} from "viem";
 import type { Db } from "../db/index.js";
 import {
 	bufferEntries,
@@ -20,6 +27,9 @@ import type { DebitCollection } from "../domain/penalty.js";
 import type { Proposal, SettlementOutcome } from "../domain/proposal.js";
 import type { Candidate } from "./candidate-store.js";
 import { pendingPenaltyBalance } from "./penalty-ledger.js";
+
+export { pendingPenaltyBalance };
+
 import {
 	eligibleNonSettlementPenalties,
 	RETRY_RECONCILIATION_REASON,
@@ -1496,6 +1506,12 @@ export async function reserveOperatorNonce(
 				.where(sql`${debitOperations.rawTransaction} IS NOT NULL`);
 			for (const row of legacy) {
 				const parsed = parseTransaction(row.raw as Hex);
+				const [chainId, address] = key.split(":");
+				if (parsed.chainId !== undefined && String(parsed.chainId) !== chainId) continue;
+				const sender = await recoverTransactionAddress({
+					serializedTransaction: row.raw as TransactionSerialized,
+				});
+				if (sender.toLowerCase() !== address) continue;
 				if (parsed.nonce !== undefined) nonce = Math.max(nonce, parsed.nonce + 1);
 			}
 		}

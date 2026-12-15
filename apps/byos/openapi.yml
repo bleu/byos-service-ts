@@ -1113,6 +1113,10 @@ components:
             decimal string.
           allOf:
             - $ref: "#/components/schemas/U256"
+        pendingPenaltyBalance:
+          description: Pending penalty liabilities in native-token wei, including amounts awaiting collection or reconciliation. Excludes closed collection shortfalls and delivery slippage.
+          allOf:
+            - $ref: "#/components/schemas/U256"
         slippage:
           description: Recorded lifetime delivery totals in native-token wei. Positive means over-delivery. Includes cleared entries; excludes penalties.
           type: object

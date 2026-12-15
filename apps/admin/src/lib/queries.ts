@@ -1,9 +1,24 @@
-import { and, count, desc, eq, gte, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import {
+	and,
+	count,
+	desc,
+	eq,
+	gte,
+	inArray,
+	isNotNull,
+	isNull,
+	lt,
+	ne,
+	or,
+	sql,
+} from "drizzle-orm";
 import type { Db } from "./db";
 import {
 	auditEvents,
 	bufferEntries,
+	debitOperations,
 	escrowIncidents,
+	penaltyEntries,
 	proposalsLog,
 	settlementAttempts,
 } from "./schema";
@@ -340,4 +355,26 @@ export async function getEscrowIncidents(db: Db, subSolver?: string) {
 		.where(subSolver ? eq(escrowIncidents.subSolver, subSolver.trim().toLowerCase()) : undefined)
 		.orderBy(desc(escrowIncidents.createdAt))
 		.limit(100);
+}
+
+/** Recorded sources only; eligible evidence not yet accumulated is shown by admission accounting. */
+export async function getRecordedPenaltyBalances(db: Db, subSolver?: string) {
+	return db
+		.select({
+			subSolver: debitOperations.subSolver,
+			amount: sql<string>`SUM(${debitOperations.amount}::numeric)::text`,
+			sources: count(),
+		})
+		.from(debitOperations)
+		.leftJoin(penaltyEntries, eq(penaltyEntries.sourceOperationId, debitOperations.id))
+		.where(
+			and(
+				inArray(debitOperations.sourceKind, ["revert", "non-settlement"]),
+				ne(debitOperations.status, "completed"),
+				ne(debitOperations.status, "cancelled"),
+				or(isNull(penaltyEntries.id), eq(penaltyEntries.closed, false)),
+				subSolver ? eq(debitOperations.subSolver, subSolver.trim().toLowerCase()) : undefined,
+			),
+		)
+		.groupBy(debitOperations.subSolver);
 }

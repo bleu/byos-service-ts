@@ -167,3 +167,28 @@ describe("shared authoritative balance snapshot", () => {
 		expect(calls).toBe(2);
 	});
 });
+
+it("discards a prefetch if collection changes the shared revision during its RPC read", async () => {
+	let revision = "0";
+	let calls = 0;
+	const client = {
+		multicall: async () => {
+			calls++;
+			if (calls === 1) {
+				revision = "1";
+				return [{ status: "success", result: MIN_COLLATERAL }];
+			}
+			return [{ status: "success", result: 0n }];
+		},
+	} as unknown as PublicClient;
+	const validator = new EscrowValidator(
+		client,
+		ESCROW,
+		MIN_COLLATERAL,
+		undefined,
+		async () => revision,
+	);
+	await validator.prefetchBalances([submittedProposal().subSolver]);
+	expect((await validator.validate(submittedProposal()))?.kind).toBe("reject");
+	expect(calls).toBe(2);
+});

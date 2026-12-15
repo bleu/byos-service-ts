@@ -1,4 +1,4 @@
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, ne, notExists, sql } from "drizzle-orm";
 import type { Logger } from "pino";
 import type { Hex } from "viem";
 import type { Db } from "../db/index.js";
@@ -187,6 +187,38 @@ async function recoverPause(config: EscrowIncidentConfig) {
 
 /** Pause recovery runs even when notification delivery is unavailable. */
 export async function runEscrowIncidents(config: EscrowIncidentConfig) {
+	const stalled = await config.db
+		.select()
+		.from(debitOperations)
+		.where(
+			and(
+				eq(debitOperations.status, "needs_reconciliation"),
+				ne(debitOperations.sourceKind, "escrow-pause"),
+				notExists(
+					config.db
+						.select({ id: escrowIncidents.id })
+						.from(escrowIncidents)
+						.where(eq(escrowIncidents.operationId, debitOperations.id)),
+				),
+				sql`NOT EXISTS (SELECT 1 FROM penalty_entries p WHERE p.source_operation_id = ${debitOperations.id} AND p.collection_operation_id <> ${debitOperations.id})`,
+			),
+		);
+	for (const operation of stalled)
+		await config.db
+			.insert(escrowIncidents)
+			.values({
+				operationId: operation.id,
+				kind: "debit_reconciliation",
+				subSolver: operation.subSolver,
+				status: "needs_reconciliation",
+				details: {
+					transactionHash: operation.transactionHash,
+					requestedAmount: operation.amount,
+					lastError: operation.lastError,
+				},
+			})
+			.onConflictDoNothing();
+
 	try {
 		await recoverPause(config);
 	} catch (error) {
@@ -221,8 +253,11 @@ export async function runEscrowIncidents(config: EscrowIncidentConfig) {
 		const text = [
 			incident.kind === "collection_shortfall"
 				? "Escrow collection shortfall: global pause requested"
-				: "Escrow debit reverted: manual reconciliation required",
+				: incident.kind === "debit_reverted"
+					? "Escrow debit reverted: manual reconciliation required"
+					: "Escrow debit needs manual reconciliation",
 			`Sub-solver: ${incident.subSolver}`,
+			"Amounts are native-token wei.",
 			`Incident: ${incident.id}`,
 			`Response: ${incident.status}`,
 			...(incident.pauseOperationId ? [`Pause operation: ${incident.pauseOperationId}`] : []),
