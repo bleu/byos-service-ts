@@ -23,7 +23,6 @@ export class EscrowOperator {
 	/** Fetches the on-chain cost of a settlement transaction (gasUsed × effectiveGasPrice). */
 	async settlementCost(txHash: Hex): Promise<bigint> {
 		const receipt = await this.publicClient.getTransactionReceipt({ hash: txHash });
-		if (receipt.status !== "reverted") throw new Error(`Settlement tx ${txHash} did not revert`);
 		return receipt.gasUsed * receipt.effectiveGasPrice;
 	}
 

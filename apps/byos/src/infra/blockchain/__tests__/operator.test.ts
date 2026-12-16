@@ -209,7 +209,7 @@ function operatorAt(transport: ReturnType<typeof custom>): EscrowOperator {
 
 describe("EscrowOperator", () => {
 	it("settlement cost is gas used times effective gas price", async () => {
-		const node = fakeNode({ settlementSucceeds: false });
+		const node = fakeNode();
 		const cost = await operatorAt(node.transport).settlementCost(SETTLEMENT_TX);
 
 		// 200_000 gas at 30 gwei must price as 0.006 ETH.
@@ -394,11 +394,4 @@ describe("EscrowOperator.debitOutcome", () => {
 	it("returns reverted for a failed transaction", async () => {
 		await expect(read({ debitSucceeds: false })).resolves.toBe("reverted");
 	});
-});
-
-it("does not price a successful settlement receipt as a revert liability", async () => {
-	const node = fakeNode({ settlementSucceeds: true });
-	await expect(operatorAt(node.transport).settlementCost(SETTLEMENT_TX)).rejects.toThrow(
-		"did not revert",
-	);
 });
