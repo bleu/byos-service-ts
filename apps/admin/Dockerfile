@@ -21,9 +21,13 @@ RUN DATABASE_URL=postgres://placeholder:placeholder@localhost:5432/byos \
     pnpm --filter=@byos/admin run build
 
 # Stage 2: Runtime (standalone output is self-contained)
-FROM node:22.23.4-slim AS runner
+FROM node:22.23.4-trixie-slim AS runner
 WORKDIR /app
 ENV NODE_ENV=production PORT=3000
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/* /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+    && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 
 COPY --from=builder /app/apps/admin/.next/standalone ./
 COPY --from=builder /app/apps/admin/.next/static apps/admin/.next/static/
