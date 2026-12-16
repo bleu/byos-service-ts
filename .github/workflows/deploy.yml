@@ -73,3 +73,15 @@ jobs:
             "$DEPLOY_USER@$DEPLOY_HOST" true
       - name: Build and deploy the tested revision on Hetzner
         run: bash scripts/release-remote.sh "$DEPLOY_SHA" --all
+
+  publish-kubernetes:
+    needs: [lint, test]
+    if: vars.BYOS_AVAX_STAGING_AUTO_PROMOTION_ENABLED == 'true'
+    uses: ./.github/workflows/publish-kubernetes.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      propose: true
+    secrets:
+      INFRA_APP_PRIVATE_KEY: ${{ secrets.INFRA_APP_PRIVATE_KEY }}

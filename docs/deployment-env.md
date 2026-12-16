@@ -403,3 +403,22 @@ Base L1 data-fee accounting remains deferred; the gas fallback is L2-only.
 After syncing envs and building the intended revision, run `pnpm check-ports`,
 then `pnpm deploy base-staging`. Verify health, sidecar chain/router metadata,
 proposal acceptance and driver notifications before promoting Base production.
+
+## Avalanche staging on Kubernetes
+
+The main-branch workflow can publish and promote a pair of ARM64 images for
+Avalanche staging. It reuses the lint and test jobs from the Compose workflow.
+Every image is checked locally on the runner and scanned before publication.
+The release proposal updates both immutable digests in one
+`bleu/bleu-infra` pull request.
+
+Keep `BYOS_AVAX_STAGING_AUTO_PROMOTION_ENABLED` unset until Avalanche staging
+has completed its cutover, the Kubernetes runtime is active in Argo CD and
+`avax-staging` has been removed from the Compose deployment manifest. Then
+enable the variable in this repository and in `bleu/bleu-infra`. Configure
+`INFRA_APP_ID` and give this repository access to the existing organization
+secret `INFRA_APP_PRIVATE_KEY`.
+
+To publish a candidate without a release proposal, manually run
+`Publish Kubernetes images` on `main` with `propose` disabled. After cutover,
+enable `propose` to exercise the full release pipeline from a manual run.
