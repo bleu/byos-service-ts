@@ -148,6 +148,13 @@
 			"when": 1796800000000,
 			"tag": "0020_estimated_gas",
 			"breakpoints": true
+		},
+		{
+			"idx": 21,
+			"version": "7",
+			"when": 1796900000000,
+			"tag": "0021_replica_accounting",
+			"breakpoints": true
 		}
 	]
 }
