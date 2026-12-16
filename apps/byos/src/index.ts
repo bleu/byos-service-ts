@@ -9,7 +9,7 @@ import { buildContext } from "./context.js";
 import { createInternalApp, createPublicApp } from "./infra/api/index.js";
 import { CandidateStore } from "./infra/candidate-store.js";
 import { slackMessage } from "./infra/formatters.js";
-import { createAuditWorker } from "./infra/jobs/audit-worker.js";
+import { createAuditWorker, enqueueAuditEvent } from "./infra/jobs/audit-worker.js";
 import { createBalanceRefreshWorker } from "./infra/jobs/balance-refresh.js";
 import { createOutcomeWorker } from "./infra/jobs/outcome-worker.js";
 import { createPenaltyWorker } from "./infra/jobs/penalty.js";
@@ -129,6 +129,7 @@ async function main() {
 		minCollateral: ctx.minCollateralWei,
 		workerId: `penalty-${randomUUID()}`,
 		onAuditEvent: ctx.onAuditEvent,
+		enqueueFinancialAudit: (event) => enqueueAuditEvent(ctx.queues.audit, event),
 		logger: logger.child({ worker: "penalty" }),
 	});
 

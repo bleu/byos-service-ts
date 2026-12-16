@@ -5,6 +5,11 @@ import { type Address, type Hex, keccak256 } from "viem";
 import type { Db } from "../../db/index.js";
 import type { AuditEvent } from "../../domain/audit.js";
 import { bufferDebit, type DebitEscrow, revertDebit } from "../../domain/penalty.js";
+import {
+	accumulatePenalty,
+	hasAccumulatedPenalty,
+	runPenaltyCollections,
+} from "../penalty-ledger.js";
 import { executeNonSettlementPenalty } from "../settlement-attempts.js";
 import * as store from "../storage.js";
 
@@ -25,6 +30,7 @@ export interface PenaltyWorkerConfig {
 	collateralRatioBps: bigint;
 	minCollateral: bigint;
 	onAuditEvent: (event: AuditEvent) => void;
+	enqueueFinancialAudit?: (event: AuditEvent) => Promise<void>;
 	logger: Logger;
 	/** Unique process-instance identity used only for expiring database leases. */
 	workerId: string;
@@ -222,6 +228,7 @@ export async function runRevertDebits(
 			continue;
 		}
 
+		if (await hasAccumulatedPenalty(db, "revert", `proposal:${proposal.id}`)) continue;
 		let cost: bigint;
 		try {
 			cost = await operator.settlementCost(proposal.settlementTxHash);
@@ -232,6 +239,20 @@ export async function runRevertDebits(
 
 		const cL = proposal.settlementPenaltyCap ?? minCollateral;
 		const amount = revertDebit(cost, cL);
+		if (
+			await accumulatePenalty(
+				db,
+				{
+					sourceKind: "revert",
+					sourceId: `proposal:${proposal.id}`,
+					subSolver: proposal.subSolver,
+					amount,
+					reason: proposal.settlementTxHash,
+				},
+				proposal.id,
+			)
+		)
+			continue;
 		const landedDebit = await durableDebit(
 			config,
 			"revert",
@@ -284,6 +305,7 @@ export async function runRevertDebits(
 			);
 		}
 	}
+	await collectAccumulatedPenalties(config);
 }
 
 export async function runNonSettlementDebits(
@@ -302,6 +324,21 @@ export async function runNonSettlementDebits(
 
 	for (const penalty of pending) {
 		try {
+			if (
+				await accumulatePenalty(
+					db,
+					{
+						sourceKind: "non-settlement",
+						sourceId: `attempt:${penalty.id}`,
+						subSolver: penalty.subSolver,
+						amount: penalty.amount,
+						reason: nonSettlementReason(penalty.orderUid),
+					},
+					penalty.proposalId,
+					penalty.id,
+				)
+			)
+				continue;
 			const landed = await executeNonSettlementPenalty(db, penalty.id, async () => {
 				const value = await durableDebit(
 					config,
@@ -347,6 +384,7 @@ export async function runNonSettlementDebits(
 			);
 		}
 	}
+	await collectAccumulatedPenalties(config);
 }
 
 async function finalizeBufferDebit(
@@ -549,4 +587,24 @@ export async function runBufferDebits(
 			);
 		}
 	}
+}
+
+async function collectAccumulatedPenalties(config: PenaltyWorkerConfig) {
+	await runPenaltyCollections({
+		db: config.db,
+		minCollateral: config.minCollateral,
+		effectiveBalance: config.operator.effectiveBalance?.bind(config.operator),
+		collect: (operation) =>
+			durableDebit(
+				config,
+				operation.sourceKind,
+				operation.sourceId,
+				operation.subSolver,
+				operation.amount,
+				operation.reason,
+			),
+		audit: config.enqueueFinancialAudit ?? config.onAuditEvent,
+		onError: (err) =>
+			config.logger.error({ err }, "penalty collection deferred; durable evidence retained"),
+	});
 }

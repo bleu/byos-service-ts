@@ -185,6 +185,7 @@ export function createSolveRoute(config: SolveConfig) {
 					})()
 				: null;
 
+		let collectionTimes: Map<string, Date> | undefined;
 		const solutions: Solution[] = [];
 		const selectedCandidateIds: number[] = [];
 		const selectedOrderUids = new Set<string>();
@@ -222,6 +223,9 @@ export function createSolveRoute(config: SolveConfig) {
 			for (const candidate of candidates) {
 				// V1 must also exclude loose candidates admitted before the configuration cutover.
 				if (candidate.minBuyAmount !== candidate.quoteBuyAmount) continue;
+				collectionTimes ??= await store.latestCollections(config.db);
+				const lastCollection = collectionTimes.get(candidate.subSolver.toLowerCase());
+				if (lastCollection && candidate.createdAt <= lastCollection) continue;
 				// Skip expired
 				if (candidate.validUntil <= now) continue;
 

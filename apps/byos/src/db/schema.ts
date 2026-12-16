@@ -174,6 +174,7 @@ export const auditEvents = pgTable(
 	"audit_events",
 	{
 		id: bigserial({ mode: "number" }).primaryKey(),
+		dedupKey: text("dedup_key").unique(),
 		proposalId: bigint("proposal_id", { mode: "number" }).notNull(),
 		eventType: text("event_type").notNull(),
 		subSolver: text("sub_solver").notNull(),
@@ -286,3 +287,34 @@ export const settlementNotifications = pgTable(
 		),
 	],
 );
+
+// Source liabilities are immutable. Collection membership is separate from delivery accounting.
+export const penaltyEntries = pgTable(
+	"penalty_entries",
+	{
+		id: bigserial({ mode: "number" }).primaryKey(),
+		sourceOperationId: bigint("source_operation_id", { mode: "number" })
+			.notNull()
+			.unique()
+			.references(() => debitOperations.id),
+		proposalId: bigint("proposal_id", { mode: "number" })
+			.notNull()
+			.references(() => proposalsLog.id),
+		attemptId: bigint("attempt_id", { mode: "number" }).references(() => settlementAttempts.id),
+		collectionOperationId: bigint("collection_operation_id", { mode: "number" }).references(
+			() => debitOperations.id,
+		),
+		closed: boolean().notNull().default(false),
+		auditEvent: jsonb("audit_event"),
+		auditEnqueued: boolean("audit_enqueued").notNull().default(false),
+	},
+	(table) => [
+		index("penalty_entries_collection_idx").on(table.collectionOperationId, table.closed),
+	],
+);
+
+export const collateralState = pgTable("collateral_state", {
+	subSolver: text("sub_solver").primaryKey(),
+	revision: bigint({ mode: "number" }).notNull().default(1),
+	updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

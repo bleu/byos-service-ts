@@ -4,6 +4,7 @@ import { type Address, type Hex, keccak256, parseTransaction } from "viem";
 import type { Db } from "../db/index.js";
 import {
 	bufferEntries,
+	collateralState,
 	debitOperations,
 	operatorNonces,
 	proposals,
@@ -17,6 +18,7 @@ import { nativeSellValue } from "../domain/collateral.js";
 import type { DebitCollection } from "../domain/penalty.js";
 import type { Proposal, SettlementOutcome } from "../domain/proposal.js";
 import type { Candidate } from "./candidate-store.js";
+import { pendingPenaltyBalance } from "./penalty-ledger.js";
 import {
 	eligibleNonSettlementPenalties,
 	RETRY_RECONCILIATION_REASON,
@@ -89,7 +91,7 @@ export type DebitOperationInput = Pick<
 	"sourceKind" | "sourceId" | "subSolver" | "amount" | "reason"
 >;
 
-function rowToDebitOperation(row: typeof debitOperations.$inferSelect): DebitOperation {
+export function rowToDebitOperation(row: typeof debitOperations.$inferSelect): DebitOperation {
 	return {
 		id: row.id,
 		sourceKind: row.sourceKind,
@@ -139,16 +141,38 @@ export async function recordDebitCollection(
 	owner: string,
 	collection: DebitCollection,
 ): Promise<boolean> {
-	const [row] = await db
-		.update(debitOperations)
-		.set({
-			collectedAmount: collection.collectedAmount.toString(),
-			shortfall: collection.shortfall.toString(),
-			updatedAt: sql`now()`,
-		})
-		.where(and(eq(debitOperations.id, id), eq(debitOperations.leaseOwner, owner)))
-		.returning({ id: debitOperations.id });
-	return row !== undefined;
+	return db.transaction(async (tx) => {
+		const [operation] = await tx
+			.select()
+			.from(debitOperations)
+			.where(eq(debitOperations.id, id))
+			.for("update");
+		if (!operation || operation.leaseOwner !== owner) return false;
+		if (operation.collectedAmount !== null) {
+			if (
+				BigInt(operation.collectedAmount) !== collection.collectedAmount ||
+				BigInt(operation.shortfall ?? "0") !== collection.shortfall
+			)
+				throw new Error("Collection receipt changed; manual reconciliation required");
+			return true;
+		}
+		await tx
+			.update(debitOperations)
+			.set({
+				collectedAmount: collection.collectedAmount.toString(),
+				shortfall: collection.shortfall.toString(),
+				updatedAt: sql`now()`,
+			})
+			.where(eq(debitOperations.id, id));
+		await tx
+			.insert(collateralState)
+			.values({ subSolver: operation.subSolver })
+			.onConflictDoUpdate({
+				target: collateralState.subSolver,
+				set: { revision: sql`${collateralState.revision} + 1`, updatedAt: sql`now()` },
+			});
+		return true;
+	});
 }
 
 export async function completeDebitOperation(db: Db, id: number, owner: string): Promise<boolean> {
@@ -945,6 +969,7 @@ export async function fetchInflightDataBySubSolver(
 		sellAmountNative: bigint | null;
 	}[];
 	bufferBalance: bigint;
+	penaltyBalance: bigint;
 }> {
 	const [proposalRows, bufferRows] = await Promise.all([
 		db
@@ -986,7 +1011,11 @@ export async function fetchInflightDataBySubSolver(
 		};
 	});
 
-	return { proposals: proposalData, bufferBalance };
+	return {
+		proposals: proposalData,
+		bufferBalance,
+		penaltyBalance: await pendingPenaltyBalance(db, subSolver),
+	};
 }
 
 export async function snapshotByStatuses(db: Db, statuses: Status[]): Promise<Proposal[]> {
@@ -1514,4 +1543,18 @@ export async function slippageTotals(db: Db, subSolver: Address) {
 		negativeAmount: negativeAmount.toString(),
 		netAmount: (positiveAmount - negativeAmount).toString(),
 	};
+}
+
+/** One shared row invalidates every replica's cached balance after collection. */
+export async function collateralEpoch(db: Db, subSolver: Address): Promise<string> {
+	const [row] = await db
+		.select()
+		.from(collateralState)
+		.where(eq(collateralState.subSolver, subSolver.toLowerCase()));
+	return String(row?.revision ?? 0);
+}
+
+export async function latestCollections(db: Db): Promise<Map<string, Date>> {
+	const rows = await db.select().from(collateralState);
+	return new Map(rows.map((row) => [row.subSolver, row.updatedAt]));
 }

@@ -9,7 +9,7 @@ it("migration 0016 parks unfinished legacy charges without erasing signed bytes 
 	try {
 		// Restore the table layout immediately before 0016, then apply the actual SQL.
 		await ctx.db.execute(
-			sql`DROP TABLE settlement_notifications, settlement_attempt_members, settlement_attempts`,
+			sql`DROP TABLE penalty_entries, settlement_notifications, settlement_attempt_members, settlement_attempts`,
 		);
 		const base = {
 			sourceKind: "non-settlement",

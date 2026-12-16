@@ -10,6 +10,7 @@ import { buildNotification } from "../notifications.js";
 import { enqueueSlackNotification } from "./slack-worker.js";
 
 interface SerializedAuditEvent {
+	idempotencyKey?: string;
 	occurredAt: string;
 	kind: AuditKind;
 }
@@ -48,6 +49,7 @@ export function createAuditWorker(
 			const event: AuditEvent = {
 				occurredAt: new Date(data.occurredAt),
 				kind: data.kind,
+				idempotencyKey: data.idempotencyKey,
 			};
 			await insertAuditEvent(db, event);
 
@@ -85,9 +87,11 @@ export async function enqueueAuditEvent(
 		"audit-event",
 		{
 			occurredAt: event.occurredAt.toISOString(),
+			...(event.idempotencyKey ? { idempotencyKey: event.idempotencyKey } : {}),
 			kind: serializeAuditKind(event.kind),
 		} satisfies SerializedAuditEvent,
 		{
+			...(event.idempotencyKey ? { jobId: event.idempotencyKey } : {}),
 			attempts: 20,
 			backoff: { type: "exponential", delay: 100 },
 			removeOnComplete: true,

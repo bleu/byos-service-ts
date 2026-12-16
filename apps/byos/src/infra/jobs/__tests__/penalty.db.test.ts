@@ -8,7 +8,6 @@ import {
 	bufferEntries,
 	debitOperations,
 	proposals,
-	proposalsLog,
 	settlementAttempts,
 } from "../../../db/schema.js";
 import type { AuditEvent } from "../../../domain/audit.js";
@@ -506,46 +505,28 @@ describe("revert debits", () => {
 		expect(logLines.some((line) => line.includes("without settlement tx"))).toBe(true);
 	});
 
-	it("does not count a record failure against the debit attempt cap", async () => {
-		const { id, tx } = await settleFailedProposal();
+	it("retries a durable financial audit without signing a second collection", async () => {
+		const { tx } = await settleFailedProposal();
+		let signed = 0;
 		const operator: LegacyDebitEscrow = {
-			async settlementCost() {
-				return 500n;
-			},
-			// The debit lands, but a concurrent worker already set penalty_tx_hash —
-			// recordPenalty's idempotency guard (penalty_tx_hash IS NULL) blocks it.
-			async debit(_subSolver, _amount, reason) {
-				if (reason !== tx) return PENALTY_TX;
-				await ctx.db
-					.update(proposalsLog)
-					.set({ penaltyTxHash: `0x${"aa".repeat(32)}` })
-					.where(eq(proposalsLog.id, id));
+			settlementCost: async () => 500n,
+			debit: async (_subSolver, _amount, reason) => {
+				if (reason === tx) signed++;
 				return PENALTY_TX;
 			},
-			async readExecutedDelta() {
+			readExecutedDelta: async () => {
 				throw new Error("not used");
 			},
 		};
-		const events: AuditEvent[] = [];
-		const attempts = new Map<number, number>();
-		const logLines: string[] = [];
-		const capturing = pino(
-			{ level: "error" },
-			{
-				write: (line: string) => {
-					logLines.push(line);
-				},
-			},
-		);
-
-		await runRevertDebits({ ...config(operator, events), logger: capturing }, attempts);
-
-		expect(attempts.get(id)).toBeUndefined();
-		expect(
-			events.filter((e) => e.kind.type === "penalized" && e.kind.proposalId === id),
-		).toHaveLength(0);
-		// The double-charge risk must be loud, as in the Rust loop.
-		expect(logLines.some((line) => line.includes("may re-charge next tick"))).toBe(true);
+		const enqueue = vi
+			.fn()
+			.mockRejectedValueOnce(new Error("Redis unavailable"))
+			.mockResolvedValue(undefined);
+		const worker = { ...config(operator), enqueueFinancialAudit: enqueue };
+		await expect(runRevertDebits(worker, new Map())).rejects.toThrow("Redis unavailable");
+		await runRevertDebits(worker, new Map());
+		expect(signed).toBe(1);
+		expect(enqueue).toHaveBeenCalledTimes(2);
 	});
 });
 

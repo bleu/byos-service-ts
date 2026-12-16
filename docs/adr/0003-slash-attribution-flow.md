@@ -88,3 +88,23 @@ Concurrent checks can overcommit escrow; BYOS accepts the resulting shortfall ri
 - **The original fixed v1 policy is revised.** Announce policy changes before rollout and preserve penalties already recorded.
 - **36h sub-solver challenge window for Track B is tight.** Accepted — BYOS needs the remaining 36h of its 72h CoW window.
 - **The service tracks a 5x off-chain reserve against pending Track-B claims** ([contracts ADR-0002](https://github.com/bleu/byos-contracts/blob/main/docs/adr/0002-escrow-contract.md)): reserve calculation and proposal-eligibility math are a BYOS-service responsibility and a critical path.
+
+## V1 penalty accumulation
+
+Accumulate computed revert and confirmed non-settlement liabilities separately
+from signed delivery accounting. Delivery performance does not offset penalties.
+Collect the full outstanding penalty balance at `MIN_COLLATERAL / 5` or when
+penalties reduce available collateral below the minimum. Do not collect based
+only on age. Reserve known pending penalties before collection, including signed
+legacy operations and eligible abandonment evidence awaiting ledger insertion.
+
+A collection batch fixes membership and amount atomically. Retain individual
+source evidence and lock settlement attempts during signing/broadcast so late
+outcomes cannot silently authorize invalid abandonment charges. Signed conflicts
+require reconciliation. Preserve already signed operations at rollout rather than
+inserting a second liability. A partial collection closes that collection; the
+recorded collection shortfall is not debt against future deposits (ADR-0027).
+
+Persist financial audit events in the ledger outbox with stable identities.
+Invalidate balance caches across replicas on recorded collection and exclude
+previously validated candidates until they are resubmitted against current collateral.

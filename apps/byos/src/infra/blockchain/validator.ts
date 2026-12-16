@@ -45,6 +45,7 @@ export type FetchInflightData = (subSolver: Address) => Promise<{
 		sellAmountNative: bigint | null;
 	}[];
 	bufferBalance: bigint;
+	penaltyBalance?: bigint;
 }>;
 
 function buildTenderlyUrl({
@@ -707,7 +708,13 @@ export class SimulationValidator implements ValidateProposal {
 					this.minCollateral,
 				) +
 				effectiveGas(estimatedGas) * gasPrice;
-			const adjustedBalance = availableCollateral(escrowBalance, inflightData.bufferBalance);
+			const adjustedBalance = availableCollateral(
+				escrowBalance,
+				inflightData.bufferBalance,
+				inflightData.penaltyBalance ?? 0n,
+			);
+			if ((inflightData.penaltyBalance ?? 0n) > 0n && adjustedBalance < this.minCollateral)
+				return { kind: "reject", reason: "InsufficientEscrow", simulationRan: true };
 			if (siblingExposure + currentExposure > adjustedBalance) {
 				return { kind: "reject", reason: "ExposureCapExceeded", simulationRan: true };
 			}
