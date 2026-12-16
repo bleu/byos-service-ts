@@ -45,3 +45,11 @@ removes duplicate delivery rows left by the earlier insert race, keeping one row
 proposal and preferring a cleared one. This is acceptable only because every live
 sub-solver is internal, so a past double charge moves no external funds. Once external
 sub-solvers are live, duplicates must be reconciled (and refunded) instead of deleted.
+
+## Bid collateral across replicas
+
+The final check and submitted proposal insert use a Postgres transaction-scoped
+advisory lock keyed by sub-solver. All replicas serialize that decision against
+the same rows. Postgres releases the lock on commit or rollback, and the service
+returns a bid only after commit is confirmed. Quotes use neither the lock nor the
+insert.

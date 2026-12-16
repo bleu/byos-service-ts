@@ -573,7 +573,9 @@ describe("signed execution allowance pricing", () => {
 async function gasPolicyApp(balance: () => bigint) {
 	let validator: SimulationValidator;
 	const testApp = await createTestApp({
-		validator: { validate: (proposal) => validator.validate(proposal) },
+		minCollateral: 200_000n,
+		collateralRatioBps: 0n,
+		validator: { validate: (proposal) => validator.validate(proposal), cachedBalance: balance },
 	});
 	const orderUid = uid("a7") as Hex;
 	const amount = 10_000_000n;

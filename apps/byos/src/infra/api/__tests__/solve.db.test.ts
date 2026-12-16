@@ -93,7 +93,10 @@ function buildAuction(orderUid = ORDER_UID) {
 	};
 }
 
-function createSolveApp(candidateStore: CandidateStore) {
+function createSolveApp(
+	candidateStore: CandidateStore,
+	cachedBalance: (address: Address) => bigint | null = () => 10n ** 30n,
+) {
 	return new Hono().route(
 		"/",
 		createSolveRoute({
@@ -102,9 +105,8 @@ function createSolveApp(candidateStore: CandidateStore) {
 			candidateStore,
 			validator: {
 				validate: async () => null,
-				beginAuction: () => {},
-				prefetchBalances: async () => {},
-			} as any,
+				cachedBalance,
+			},
 			onAuditEvent: () => {},
 		}),
 	);
@@ -118,6 +120,7 @@ async function postSolve(app: Hono, body: unknown) {
 	});
 	return res.json() as Promise<{
 		solutions: Array<{
+			id: number;
 			prices: Record<string, string>;
 			interactions: Array<{ target: string; callData: string }>;
 		}>;
@@ -312,4 +315,109 @@ it("filters cached bids after another replica records a collection and accepts a
 	} finally {
 		await client.end();
 	}
+});
+
+describe("/solve cumulative collateral", () => {
+	const floor = 10n ** 16n;
+	const sellPrice = 10n ** 34n;
+	const orderUids = [`0x${"91".repeat(56)}`, `0x${"92".repeat(56)}`];
+
+	function auctionFor(...uids: string[]) {
+		const auction = buildAuction();
+		auction.orders = uids.map((uid) => ({ ...auction.orders[0]!, uid }));
+		auction.tokens[SELL_TOKEN].referencePrice = sellPrice.toString();
+		return auction;
+	}
+
+	it("uses the next ranked route when the first submitted bid exhausts the sub-solver's collateral", async () => {
+		const candidates = new CandidateStore();
+		const subSolver = "0x0000000000000000000000000000000000000091" as Address;
+		const alternate = "0x0000000000000000000000000000000000000092" as Address;
+		const first = sampleCandidate({ orderUid: orderUids[0], subSolver });
+		const second = sampleCandidate({ orderUid: orderUids[1], subSolver });
+		const fallback = sampleCandidate({
+			orderUid: orderUids[1],
+			subSolver: alternate,
+			minBuyAmount: 900_000n,
+			quoteBuyAmount: 900_000n,
+		});
+		for (const candidate of [first, second, fallback]) candidates.add(candidate);
+		const result = await postSolve(
+			createSolveApp(candidates, () => floor + 130_000n),
+			{
+				...auctionFor(...orderUids),
+				effectiveGasPrice: "1",
+			},
+		);
+		expect(result.solutions.map((solution) => solution.id)).toEqual([first.id, fallback.id]);
+		expect(await store.getIncludingLog(ctx.db, second.id)).toMatchObject({ status: "rejected" });
+	});
+
+	it("admits only one bid across concurrent /solve requests", async () => {
+		const subSolver = "0x0000000000000000000000000000000000000093" as Address;
+		const results = await Promise.all(
+			orderUids.map(async (orderUid) => {
+				const candidates = new CandidateStore();
+				candidates.add(sampleCandidate({ orderUid, subSolver }));
+				return postSolve(
+					createSolveApp(candidates, () => floor),
+					auctionFor(orderUid),
+				);
+			}),
+		);
+		expect(results.flatMap((result) => result.solutions)).toHaveLength(1);
+		expect((await store.fetchInflightDataBySubSolver(ctx.db, subSolver)).proposals).toHaveLength(1);
+	});
+
+	it("skips on an insert failure and releases the lock for the next order", async () => {
+		const subSolver = "0x0000000000000000000000000000000000000094" as Address;
+		const first = sampleCandidate({ orderUid: orderUids[0], subSolver });
+		const next = sampleCandidate({ orderUid: orderUids[1], subSolver });
+		await store.insertAsSubmitted(ctx.db, { ...first, subSolver: next.trampoline }, "0", {
+			sellTokenRefPrice: "0",
+			surplusTokenRefPrice: "0",
+			auctionGasPrice: "0",
+			clearingPrices: {},
+		});
+		const candidates = new CandidateStore();
+		candidates.add(first);
+		candidates.add(next);
+		const result = await postSolve(
+			createSolveApp(candidates, () => floor),
+			auctionFor(...orderUids),
+		);
+		expect(result.solutions.map((solution) => solution.id)).toEqual([next.id]);
+	});
+
+	it("keeps exposure reserved between a revert and creation of its penalty operation", async () => {
+		const subSolver = "0x0000000000000000000000000000000000000095" as Address;
+		const first = sampleCandidate({ orderUid: orderUids[0], subSolver });
+		const candidates = new CandidateStore();
+		const app = createSolveApp(candidates, () => floor);
+		candidates.add(first);
+		expect((await postSolve(app, auctionFor(first.orderUid))).solutions).toHaveLength(1);
+		const submitted = await store.getIncludingLog(ctx.db, first.id);
+		if (!submitted) throw new Error("expected submitted proposal");
+		await store.applySettlementOutcome(ctx.db, submitted, {
+			kind: "reverted",
+			txHash: `0x${"95".repeat(32)}`,
+		});
+		const next = sampleCandidate({ orderUid: orderUids[1], subSolver });
+		candidates.add(next);
+		expect((await postSolve(app, auctionFor(next.orderUid))).solutions).toEqual([]);
+	});
+
+	it("skips a real bid when a cached balance is unavailable", async () => {
+		const candidate = sampleCandidate({ orderUid: orderUids[0] });
+		const candidates = new CandidateStore();
+		candidates.add(candidate);
+		expect(
+			(
+				await postSolve(
+					createSolveApp(candidates, () => null),
+					auctionFor(candidate.orderUid),
+				)
+			).solutions,
+		).toEqual([]);
+	});
 });

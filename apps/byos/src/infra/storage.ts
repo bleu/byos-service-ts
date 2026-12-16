@@ -1,5 +1,5 @@
 import type { RejectionReason, Status } from "@byos/common";
-import { and, desc, eq, inArray, notExists, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, notExists, or, sql } from "drizzle-orm";
 import { type Address, type Hex, keccak256, parseTransaction } from "viem";
 import type { Db } from "../db/index.js";
 import {
@@ -17,9 +17,10 @@ import {
 	settlementAttempts,
 } from "../db/schema.js";
 import type { AuditEvent } from "../domain/audit.js";
-import { nativeSellValue } from "../domain/collateral.js";
+import { availableCollateral, nativeSellValue, penaltyCap } from "../domain/collateral.js";
 import { bufferDebit, type DebitCollection } from "../domain/penalty.js";
 import type { Proposal, SettlementOutcome } from "../domain/proposal.js";
+import { ESCROW_GAS_ESTIMATION, effectiveGas } from "../domain/scoring.js";
 import type { Candidate } from "./candidate-store.js";
 import { serializeAuditKind } from "./jobs/audit-worker.js";
 import { pendingPenaltyBalance } from "./penalty-ledger.js";
@@ -634,7 +635,7 @@ export async function writeToLog(
  * Called by /solve when a candidate is selected for a solution.
  */
 export async function insertAsSubmitted(
-	db: Db,
+	db: Pick<Db, "insert">,
 	candidate: Candidate,
 	buyTokenRefPrice: string,
 	solutionPrices: SolutionPrices,
@@ -677,6 +678,67 @@ export async function insertAsSubmitted(
 		auctionId: candidate.auctionId,
 		createdAt: candidate.createdAt,
 	});
+}
+
+/** Admit a bid against the same committed proposals across all /solve replicas. */
+export async function tryInsertCollateralizedBid(
+	db: Db,
+	candidate: Candidate,
+	buyTokenRefPrice: string,
+	solutionPrices: SolutionPrices,
+	settlementPenaltyCap: bigint,
+	minCollateral: bigint,
+	collateralRatioBps: bigint,
+	cachedBalance: (revision: string) => bigint | null,
+): Promise<boolean> {
+	const subSolver = candidate.subSolver.toLowerCase() as Address;
+	const gasPrice = BigInt(solutionPrices.auctionGasPrice);
+	return db.transaction(
+		async (tx) => {
+			await tx.execute(sql`SET LOCAL lock_timeout = '25ms'`);
+			await tx.execute(
+				sql`SELECT pg_advisory_xact_lock(hashtextextended(${`collateral:${subSolver}`}, 0))`,
+			);
+
+			const inflight = await fetchInflightDataBySubSolver(tx, subSolver);
+			const [collection] = await tx
+				.select()
+				.from(collateralState)
+				.where(eq(collateralState.subSolver, subSolver));
+			if (collection && candidate.createdAt <= collection.updatedAt) return false;
+			const balance = cachedBalance(String(collection?.revision ?? 0));
+			if (balance === null || balance < minCollateral) return false;
+			const available = availableCollateral(
+				balance,
+				inflight.bufferBalance,
+				inflight.penaltyBalance,
+			);
+			if (inflight.penaltyBalance > 0n && available < minCollateral) return false;
+
+			let exposure = settlementPenaltyCap + effectiveGas(candidate.estimatedGas) * gasPrice;
+			for (const bid of inflight.proposals) {
+				const cap =
+					bid.settlementPenaltyCap ??
+					penaltyCap(bid.sellAmountNative, collateralRatioBps, minCollateral);
+				const gas =
+					bid.estimatedGas === null
+						? (bid.gasUsed ?? ESCROW_GAS_ESTIMATION)
+						: effectiveGas(bid.estimatedGas);
+				exposure += cap + gas * (bid.auctionGasPrice ?? gasPrice);
+			}
+			if (exposure > available) return false;
+
+			await insertAsSubmitted(
+				tx,
+				candidate,
+				buyTokenRefPrice,
+				solutionPrices,
+				settlementPenaltyCap,
+			);
+			return true;
+		},
+		{ isolationLevel: "read committed" },
+	);
 }
 
 export async function transition(
@@ -1068,10 +1130,10 @@ export async function listBySubSolver(
  *
  * In the new design candidates live in memory and are not yet in the DB.
  * The caller (validator) adds the current candidate's exposure itself; only
- * proposals already `submitted` to the driver count here.
+ * proposals already sent to the driver and reverts awaiting penalty pricing count here.
  */
 export async function fetchInflightDataBySubSolver(
-	db: Db,
+	db: Pick<Db, "select" | "execute">,
 	subSolver: Address,
 ): Promise<{
 	proposals: {
@@ -1079,23 +1141,67 @@ export async function fetchInflightDataBySubSolver(
 		gasUsed: bigint | null;
 		estimatedGas: bigint | null;
 		sellAmountNative: bigint | null;
+		auctionGasPrice: bigint | null;
+		settlementPenaltyCap: bigint | null;
 	}[];
 	bufferBalance: bigint;
 	penaltyBalance: bigint;
 }> {
-	const [proposalRows, bufferBalance] = await Promise.all([
-		db
-			.select({
-				id: proposals.id,
-				gasUsed: proposals.gasUsed,
-				estimatedGas: proposals.estimatedGas,
-				sellAmount: proposals.sellAmount,
-				sellTokenRefPrice: proposals.validationSellTokenRefPrice,
-			})
-			.from(proposals)
-			.where(
-				and(eq(proposals.subSolver, subSolver.toLowerCase()), eq(proposals.status, "submitted")),
+	const address = subSolver.toLowerCase();
+	const live = db
+		.select({
+			id: proposals.id,
+			gasUsed: proposals.gasUsed,
+			estimatedGas: proposals.estimatedGas,
+			sellAmount: proposals.sellAmount,
+			sellTokenRefPrice: proposals.validationSellTokenRefPrice,
+			auctionGasPrice: proposals.auctionGasPrice,
+			settlementPenaltyCap: proposals.settlementPenaltyCap,
+		})
+		.from(proposals)
+		.where(and(eq(proposals.subSolver, address), eq(proposals.status, "submitted")));
+
+	// Read the live and archived rows in one statement so a revert remains
+	// reserved when /notify moves it to the log before the worker prices it.
+	const unpricedReverts = db
+		.select({
+			id: proposalsLog.id,
+			gasUsed: proposalsLog.gasUsed,
+			estimatedGas: proposalsLog.estimatedGas,
+			sellAmount: proposalsLog.sellAmount,
+			sellTokenRefPrice: proposalsLog.validationSellTokenRefPrice,
+			auctionGasPrice: proposalsLog.auctionGasPrice,
+			settlementPenaltyCap: proposalsLog.settlementPenaltyCap,
+		})
+		.from(proposalsLog)
+		.where(
+			and(
+				eq(proposalsLog.subSolver, address),
+				eq(proposalsLog.status, "settleFailed"),
+				or(
+					eq(proposalsLog.rejectionReason, "SettlementReverted"),
+					isNull(proposalsLog.rejectionReason),
+				),
+				isNotNull(proposalsLog.settlementTxHash),
+				isNull(proposalsLog.penaltyTxHash),
+				notExists(
+					db
+						.select({ id: debitOperations.id })
+						.from(debitOperations)
+						.where(
+							and(
+								eq(debitOperations.sourceKind, "revert"),
+								eq(debitOperations.sourceId, sql`'proposal:' || ${proposalsLog.id}`),
+							),
+						),
+				),
 			),
+		);
+
+	// Read estimated exposure before pending liabilities so a concurrent handoff
+	// can temporarily count the same bid twice but cannot drop its exposure.
+	const [proposalRows, bufferBalance] = await Promise.all([
+		live.unionAll(unpricedReverts),
 		bufferAdmissionReserve(db, subSolver),
 	]);
 
@@ -1110,6 +1216,8 @@ export async function fetchInflightDataBySubSolver(
 			gasUsed,
 			estimatedGas: r.estimatedGas != null ? BigInt(r.estimatedGas) : null,
 			sellAmountNative,
+			auctionGasPrice: r.auctionGasPrice == null ? null : BigInt(r.auctionGasPrice),
+			settlementPenaltyCap: r.settlementPenaltyCap == null ? null : BigInt(r.settlementPenaltyCap),
 		};
 	});
 

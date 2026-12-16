@@ -120,6 +120,8 @@ export interface TestAppOverrides {
 	floorWei?: bigint;
 	/** Inline validator. Defaults to acceptAll (accepts every proposal). */
 	validator?: ValidateProposal;
+	minCollateral?: bigint;
+	collateralRatioBps?: bigint;
 	/** EIP-1271 verifier mock. Omit to simulate a deployment without EIP-1271 support. */
 	verifyEip1271?: Eip1271Verifier;
 }
@@ -152,7 +154,8 @@ export async function createTestApp(overrides: TestAppOverrides = {}): Promise<T
 		chainId: CHAIN_ID,
 		trampolineFactory: TRAMPOLINE_FACTORY,
 		maxProposalLifetimeSecs: MAX_PROPOSAL_LIFETIME_SECS,
-		cL: 10_000_000_000_000_000n, // 0.01 ETH — mainnet c_L
+		cL: overrides.minCollateral ?? 10_000_000_000_000_000n,
+		collateralRatioBps: overrides.collateralRatioBps,
 		validator: overrides.validator ?? acceptAll,
 		candidateStore,
 		onAuditEvent: (e: AuditEvent) => auditEvents.push(e),
