@@ -229,7 +229,7 @@ export async function completeDebitOperation(
 
 /** Creates exactly one durable operation for a chargeable event. */
 export async function createDebitOperation(
-	db: Db,
+	db: Pick<Db, "insert" | "select">,
 	operation: DebitOperationInput,
 ): Promise<DebitOperation> {
 	await db
@@ -274,6 +274,7 @@ export async function claimDebitOperation(
 			and(
 				eq(debitOperations.id, id),
 				inArray(debitOperations.status, ["pending", "broadcasting"]),
+				sql`(${debitOperations.nextRetryAt} IS NULL OR ${debitOperations.nextRetryAt} <= now())`,
 				or(
 					sql`${debitOperations.leaseExpiresAt} IS NULL`,
 					sql`${debitOperations.leaseExpiresAt} < now()`,
@@ -286,24 +287,26 @@ export async function claimDebitOperation(
 
 /** Records a recoverable broadcast/lookup failure against the operation lease. */
 export async function recordDebitFailure(
-	db: Db,
+	db: Pick<Db, "update">,
 	id: number,
 	owner: string,
 	error: string,
-): Promise<void> {
-	await db
+	retryDelaySeconds = 0,
+): Promise<string | undefined> {
+	const [row] = await db
 		.update(debitOperations)
 		.set({
 			attemptCount: sql`${debitOperations.attemptCount} + 1`,
 			lastError: error,
 			status: sql`CASE WHEN ${debitOperations.attemptCount} + 1 >= 10 THEN 'needs_reconciliation' ELSE 'pending' END`,
-			nextRetryAt: sql`CASE WHEN ${debitOperations.attemptCount} + 1 >= 10 THEN NULL ELSE now() END`,
+			nextRetryAt: sql`CASE WHEN ${debitOperations.attemptCount} + 1 >= 10 THEN NULL ELSE now() + make_interval(secs => ${retryDelaySeconds}) END`,
 			leaseOwner: null,
 			leaseExpiresAt: null,
 			updatedAt: sql`now()`,
 		})
 		.where(and(eq(debitOperations.id, id), eq(debitOperations.leaseOwner, owner)))
-		.returning({ attemptCount: debitOperations.attemptCount });
+		.returning({ status: debitOperations.status });
+	return row?.status;
 }
 
 export async function debitOperationStatus(db: Db, id: number): Promise<string | null> {
