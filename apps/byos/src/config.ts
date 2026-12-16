@@ -109,7 +109,7 @@ export const configSchema = z.object({
 	COLLATERAL_RATIO_BPS: z.coerce.number().int().min(0).default(4),
 	// Concurrency
 	/** DB connection pool size. */
-	VALIDATION_CONCURRENCY: z.coerce.number().int().positive().default(50),
+	VALIDATION_CONCURRENCY: z.coerce.number().int().min(3).default(50),
 
 	// Proposal payload limits (bytes are decoded bytes for calldata).
 	MAX_PROPOSAL_BODY_BYTES: z.coerce

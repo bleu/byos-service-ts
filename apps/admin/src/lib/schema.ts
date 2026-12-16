@@ -136,3 +136,15 @@ export const settlementAttempts = pgTable("settlement_attempts", {
 	id: bigserial({ mode: "number" }).primaryKey(),
 	status: text().notNull(),
 });
+
+export const escrowIncidents = pgTable("escrow_incidents", {
+	id: bigserial({ mode: "number" }).primaryKey(),
+	operationId: bigint("operation_id", { mode: "number" }).notNull(),
+	kind: text().notNull(),
+	subSolver: text("sub_solver").notNull(),
+	status: text().notNull(),
+	details: jsonb().notNull(),
+	pauseOperationId: bigint("pause_operation_id", { mode: "number" }),
+	createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+	updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+});

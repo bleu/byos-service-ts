@@ -97,8 +97,8 @@ export function createEscrowBalanceReader(
 			contracts: addresses.map((address) => ({
 				address: escrowAddress,
 				abi: EscrowAbi,
-				functionName: "effectiveBalance",
-				args: [address],
+				functionName: "effectiveBalance" as const,
+				args: [address] as const,
 			})),
 			// One request per call to this function, so BALANCE_REFRESH_BATCH_SIZE
 			// is the real batch. viem otherwise re-chunks by encoded calldata

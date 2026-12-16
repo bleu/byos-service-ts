@@ -59,19 +59,56 @@ export class EscrowOperator {
 	}
 
 	/** Produces stable bytes which callers must persist before broadcasting. */
+
 	async signDebit(
 		subSolver: Address,
 		amount: bigint,
 		reason: Hex,
 		nonce?: number,
 	): Promise<{ rawTransaction: Hex; hash: Hex }> {
+		return this.signCall(
+			encodeFunctionData({
+				abi: EscrowAbi,
+				functionName: "debit",
+				args: [subSolver, amount, reason],
+			}),
+			nonce,
+		);
+	}
+	async signPause(nonce?: number): Promise<{ rawTransaction: Hex; hash: Hex }> {
+		return this.signCall(encodeFunctionData({ abi: EscrowAbi, functionName: "pause" }), nonce);
+	}
+	async paused(): Promise<boolean> {
+		return this.publicClient.readContract({
+			address: this.escrowAddress,
+			abi: EscrowAbi,
+			functionName: "paused",
+		});
+	}
+	async transactionOutcome(hash: Hex): Promise<"succeeded" | "reverted" | null> {
+		try {
+			const receipt = await this.publicClient.getTransactionReceipt({ hash });
+			return receipt.status === "success" ? "succeeded" : "reverted";
+		} catch {
+			return null;
+		}
+	}
+	async transactionEvidence(hash: Hex) {
+		const receipt = await this.publicClient.getTransactionReceipt({ hash });
+		const transaction = await this.publicClient.getTransaction({ hash });
+		const block = await this.publicClient.getBlock({ blockHash: receipt.blockHash });
+		return {
+			transactionHash: hash,
+			blockNumber: receipt.blockNumber.toString(),
+			blockTimestamp: block.timestamp.toString(),
+			calldata: transaction.input,
+			from: receipt.from,
+			to: receipt.to,
+		};
+	}
+	private async signCall(data: Hex, nonce?: number): Promise<{ rawTransaction: Hex; hash: Hex }> {
 		const account = this.walletClient.account;
 		if (!account?.signTransaction) throw new Error("escrow operator cannot sign transactions");
-		const data = encodeFunctionData({
-			abi: EscrowAbi,
-			functionName: "debit",
-			args: [subSolver, amount, reason],
-		});
 		const request = await this.walletClient.prepareTransactionRequest({
 			account,
 			chain: this.walletClient.chain,

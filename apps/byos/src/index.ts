@@ -130,6 +130,22 @@ async function main() {
 		workerId: `penalty-${randomUUID()}`,
 		onAuditEvent: ctx.onAuditEvent,
 		enqueueFinancialAudit: (event) => enqueueAuditEvent(ctx.queues.audit, event),
+		notifyIncident:
+			config.SLACK_TOKEN && config.SLACK_CHANNEL
+				? async (text, id) => {
+						await ctx.queues.slackNotification.add(
+							"escrow-incident",
+							{ text: `Chain ${config.CHAIN_ID}\n${text}` },
+							{
+								jobId: id,
+								attempts: 5,
+								backoff: { type: "exponential", delay: 2000 },
+								removeOnComplete: { age: 7 * 24 * 3600, count: 1000 },
+								removeOnFail: false,
+							},
+						);
+					}
+				: undefined,
 		logger: logger.child({ worker: "penalty" }),
 	});
 

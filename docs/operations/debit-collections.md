@@ -48,3 +48,25 @@ outbox entries have stable identities and are re-enqueued after Redis outages.
 
 Replicas must use the same database and Redis. Collection updates a shared balance
 cache revision; candidates validated before that collection must be resubmitted.
+
+## Shortfall and debit failure response (migration 0024)
+
+Configure both SLACK_TOKEN and SLACK_CHANNEL to deliver incident alerts. Missing Slack
+configuration does not stop a pause; undelivered incident notifications remain in Postgres.
+The admin Escrow incidents page shows requested amount, collected amount, recorded
+collection shortfall and response history, with an optional sub-solver filter.
+
+A confirmed shortfall requests a global Escrow pause. Check the source and pause
+transactions before manually calling unpause(). Never infer that bidding has stopped:
+only collateral transfers and withdrawal executions are blocked. A new incident after
+manual unpause can pause again; old completed incidents do not reactivate themselves.
+
+For a reverted debit, use the saved block and transaction evidence to review the failure.
+No automatic new debit is signed. Do not blindly resume consumed transaction bytes.
+Unknown broadcasts recover the same bytes until the retry budget requires review.
+Pause recovery follows the same signed-byte rule; a reverted pause needs manual action.
+
+The database pool requires at least three connections for independent durable writes
+while source and control locks are held. VALIDATION_CONCURRENCY enforces that minimum.
+Stop old workers before applying migration 0024. Historical shortfalls are not backfilled
+as new automatic pause incidents. No automatic freeze or unfreeze is introduced.

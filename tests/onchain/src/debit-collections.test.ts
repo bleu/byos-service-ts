@@ -20,6 +20,7 @@ import { debitOperations, settlementAttempts } from "../../../apps/byos/src/db/s
 import type { AuditEvent } from "../../../apps/byos/src/domain/audit.js";
 import { EscrowOperator } from "../../../apps/byos/src/infra/blockchain/operator.js";
 import type { Candidate } from "../../../apps/byos/src/infra/candidate-store.js";
+import { runEscrowIncidents } from "../../../apps/byos/src/infra/escrow-incidents.js";
 import { runNonSettlementDebits } from "../../../apps/byos/src/infra/jobs/penalty.js";
 import { recordSettlementNotification } from "../../../apps/byos/src/infra/settlement-attempts.js";
 import * as store from "../../../apps/byos/src/infra/storage.js";
@@ -191,11 +192,17 @@ describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1")(
 						logger: pino({ level: "silent" }),
 					};
 					await runNonSettlementDebits(worker, new Map());
-					const [submitted] = await ctx.db.select().from(debitOperations);
+					const [submitted] = await ctx.db
+						.select()
+						.from(debitOperations)
+						.where(eq(debitOperations.sourceKind, "non-settlement"));
 					expect(submitted?.transactionHash).toBeTruthy();
 					await client.waitForTransactionReceipt({ hash: submitted!.transactionHash as Hex });
 					await runNonSettlementDebits({ ...worker, workerId: "successor" }, new Map());
-					const [operation] = await ctx.db.select().from(debitOperations);
+					const [operation] = await ctx.db
+						.select()
+						.from(debitOperations)
+						.where(eq(debitOperations.sourceKind, "non-settlement"));
 					expect(operation).toMatchObject({
 						status: "completed",
 						amount: requested.toString(),
@@ -236,7 +243,11 @@ describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1")(
 					await deposit(requested);
 					await runNonSettlementDebits(worker, new Map());
 					expect(sign).toHaveBeenCalledTimes(1);
-					expect(broadcast).toHaveBeenCalledTimes(1);
+					expect(
+						broadcast.mock.calls.filter(([raw]) => raw === operation!.rawTransaction),
+					).toHaveLength(1);
+					await runEscrowIncidents(worker);
+					expect(await operator.paused()).toBe(true);
 					expect(events).toHaveLength(1);
 					expect(
 						await client.readContract({
