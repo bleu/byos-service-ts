@@ -9,11 +9,13 @@ import type { Address, Hex } from "viem";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { TestContext } from "../../../../test/setup.js";
 import { createTestDb } from "../../../../test/setup.js";
+import { createDb } from "../../../db/index.js";
 import {
 	auditEvents,
 	bufferEntries,
 	debitOperations,
 	deliveryObservations,
+	penaltyEntries,
 	proposals,
 	proposalsLog,
 	settlementAttempts,
@@ -178,6 +180,72 @@ function collectionOperator(collectedAmount: bigint) {
 }
 
 describe("revert debits", () => {
+	it("collects once when two workers start with the same unprocessed reverted settlement", async () => {
+		const shared = await createTestDb();
+		const replicaA = createDb(shared.url);
+		const replicaB = createDb(shared.url);
+		try {
+			const { id, tx } = await settleFailedProposal(SUB_SOLVER, shared.db);
+			const amount = C_L + 500n;
+			const operator = collectionOperator(amount);
+			let releasePricing!: () => void;
+			const pricingGate = new Promise<void>((resolve) => {
+				releasePricing = resolve;
+			});
+			// Both workers must see the unprocessed row before either can create a liability.
+			const settlementCost = vi.fn(async (_tx: Hex) => {
+				await pricingGate;
+				return 500n;
+			});
+			const worker = config({
+				...operator,
+				settlementCost,
+				nonceContext: async () => ({ key: "1:shared-operator", pendingNonce: 7 }),
+			});
+			const ticks = Promise.all([
+				runRevertDebits({ ...worker, db: replicaA.db, workerId: "replica-a" }, new Map()),
+				runRevertDebits({ ...worker, db: replicaB.db, workerId: "replica-b" }, new Map()),
+			]);
+			try {
+				await vi.waitFor(() => {
+					expect(settlementCost.mock.calls).toEqual([[tx], [tx]]);
+				});
+				expect(await shared.db.select().from(debitOperations)).toHaveLength(0);
+			} finally {
+				releasePricing();
+				await ticks;
+			}
+
+			expect(operator.signDebit).toHaveBeenCalledTimes(1);
+			expect(operator.broadcastSignedDebit).toHaveBeenCalledTimes(1);
+			const operations = await shared.db.select().from(debitOperations);
+			expect(operations).toHaveLength(1);
+			const [debit] = operations;
+			expect(debit).toMatchObject({
+				sourceKind: "revert",
+				sourceId: `proposal:${id}`,
+				status: "completed",
+				amount: amount.toString(),
+				collectedAmount: amount.toString(),
+				shortfall: "0",
+				transactionHash: PENALTY_TX,
+				operatorNonce: 7,
+			});
+			expect(await shared.db.select().from(penaltyEntries)).toMatchObject([
+				{
+					proposalId: id,
+					sourceOperationId: debit?.id,
+					collectionOperationId: debit?.id,
+					closed: true,
+				},
+			]);
+			expect((await store.getIncludingLog(shared.db, id))?.penaltyTxHash).toBe(PENALTY_TX);
+		} finally {
+			await Promise.all([replicaA.client.end(), replicaB.client.end()]);
+			await shared.cleanup();
+		}
+	});
+
 	it.each([100n, 0n])(
 		"records a revert collection of %s once without carrying debt",
 		async (collected) => {
