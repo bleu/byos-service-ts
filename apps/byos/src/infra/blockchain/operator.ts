@@ -207,14 +207,12 @@ export class EscrowOperator {
 		for (const log of receipt.logs) {
 			if (log.address.toLowerCase() !== trampoline) continue;
 			try {
-				events.push(
-					decodeEventLog({
-						abi: expected.gasLimit === null ? LegacyTrampolineExecutedAbi : TrampolineAbi,
-						eventName: "Executed",
-						data: log.data,
-						topics: log.topics,
-					}).args,
-				);
+				const event = decodeEventLog({
+					abi: expected.gasLimit === null ? LegacyTrampolineExecutedAbi : TrampolineAbi,
+					data: log.data,
+					topics: log.topics,
+				});
+				if (event.eventName === "Executed") events.push(event.args);
 			} catch {
 				// Another Trampoline event, skip
 			}

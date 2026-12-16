@@ -1,9 +1,11 @@
 import { BUY_ETH_ADDRESS } from "@byos/common";
 import { Hono } from "hono";
-import type { Address, Hex } from "viem";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Address, Hex, PublicClient } from "viem";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createTestDb, type TestContext } from "../../../../test/setup.js";
+import { createDb } from "../../../db/index.js";
 import { nativeBuyAuctionOrder } from "../../blockchain/__tests__/fixtures/native-buy-order.js";
+import { EscrowValidator } from "../../blockchain/escrow.js";
 import { type Candidate, CandidateStore } from "../../candidate-store.js";
 import * as store from "../../storage.js";
 import { createSolveRoute } from "../solve.js";
@@ -259,4 +261,55 @@ it("does not select a loose candidate retained from before v1 cutover", async ()
 	await candidateStore.add(candidate);
 	const json = await postSolve(createSolveApp(candidateStore), buildAuction(candidate.orderUid));
 	expect(json.solutions).toHaveLength(0);
+});
+
+it("filters cached bids after another replica records a collection and accepts a fresh bid", async () => {
+	const subSolver: Address = "0x1000000000000000000000000000000000000042";
+	const orderUid = `0x${"42".repeat(56)}`;
+	const before = sampleCandidate({ subSolver, orderUid, createdAt: new Date(0) });
+	const candidates = new CandidateStore();
+	candidates.add(before);
+	const app = createSolveApp(candidates);
+	expect((await postSolve(app, buildAuction(orderUid))).solutions).toHaveLength(1);
+
+	let balance = 20n;
+	const multicall = vi.fn(async () => [{ status: "success", result: balance }]);
+	const validator = new EscrowValidator(
+		{ multicall } as unknown as PublicClient,
+		TRAMPOLINE,
+		1n,
+		undefined,
+		(address) => store.collateralEpoch(ctx.db, address),
+	);
+	expect(await validator.getBalance(subSolver)).toBe(20n);
+	expect(await validator.getBalance(subSolver)).toBe(20n);
+	expect(multicall).toHaveBeenCalledTimes(1);
+
+	const { db: writer, client } = createDb(ctx.url);
+	try {
+		const operation = await store.createDebitOperation(writer, {
+			sourceKind: "revert",
+			sourceId: "collection-invalidation",
+			subSolver,
+			amount: 10n,
+			reason: `0x${"42".repeat(32)}`,
+		});
+		await store.claimDebitOperation(writer, operation.id, "collector", 60);
+		expect(
+			await store.recordDebitCollection(writer, operation.id, "collector", {
+				collectedAmount: 10n,
+				shortfall: 0n,
+			}),
+		).toBe(true);
+		balance = 10n;
+		expect(await validator.getBalance(subSolver)).toBe(10n);
+		expect(multicall).toHaveBeenCalledTimes(2);
+		expect((await postSolve(app, buildAuction(orderUid))).solutions).toHaveLength(0);
+
+		const after = sampleCandidate({ subSolver, orderUid });
+		candidates.add(after);
+		expect((await postSolve(app, buildAuction(orderUid))).solutions).toHaveLength(1);
+	} finally {
+		await client.end();
+	}
 });

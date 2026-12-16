@@ -161,11 +161,10 @@ function parseExecuted(
 		try {
 			const decoded = decodeEventLog({
 				abi: TrampolineAbi,
-				eventName: "Executed",
 				topics: log.topics,
 				data: log.data,
 			});
-			events.push(decoded.args);
+			if (decoded.eventName === "Executed") events.push(decoded.args);
 		} catch {
 			// Ignore other events emitted by this instance.
 		}

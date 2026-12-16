@@ -32,6 +32,14 @@ const account = privateKeyToAccount(
 	"0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
 );
 const subSolver: Address = "0x1111111111111111111111111111111111111111";
+const collateralActions = parseAbi([
+	"function requestTransfer(address to, uint256 amount) returns (uint256)",
+	"function executeTransfer(address sender, uint256 id)",
+	"function requestWithdrawal()",
+	"function executeWithdrawal()",
+	"error Escrow_EnforcedPause()",
+	"error Escrow_CooldownNotElapsed()",
+]);
 const getters = parseAbi([
 	"function balanceOf(address) view returns (uint256)",
 	"function accumulatedDebits() view returns (uint256)",
@@ -192,6 +200,52 @@ describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1")(
 						},
 						logger: pino({ level: "silent" }),
 					};
+					const collateral = { address: escrow, abi: collateralActions, account };
+					const transferAccount = privateKeyToAccount(
+						"0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d",
+					);
+					const transferWallet = createWalletClient({
+						account: transferAccount,
+						chain: foundry,
+						transport,
+					});
+					for (const hash of [
+						await wallet.writeContract({
+							address: escrow,
+							abi: EscrowAbi,
+							functionName: "deposit",
+							args: [account.address],
+							value: 100n,
+						}),
+						await wallet.writeContract({ ...collateral, functionName: "requestWithdrawal" }),
+						await wallet.writeContract({
+							address: escrow,
+							abi: EscrowAbi,
+							functionName: "deposit",
+							args: [transferAccount.address],
+							value: 100n,
+						}),
+						await transferWallet.writeContract({
+							...collateral,
+							account: transferAccount,
+							functionName: "requestTransfer",
+							args: [subSolver, 1n],
+						}),
+					]) {
+						expect((await client.waitForTransactionReceipt({ hash })).status).toBe("success");
+					}
+					const testClient = createTestClient({ chain: foundry, mode: "anvil", transport });
+					const block = await client.getBlock();
+					await testClient.setNextBlockTimestamp({ timestamp: block.timestamp + 172_800n });
+					await testClient.mine({ blocks: 1 });
+					const withdrawal = { ...collateral, functionName: "executeWithdrawal" } as const;
+					const transfer = {
+						...collateral,
+						functionName: "executeTransfer",
+						args: [transferAccount.address, 1n],
+					} as const;
+					await client.simulateContract(withdrawal);
+					await client.simulateContract(transfer);
 					await runNonSettlementDebits(worker, new Map());
 					const [submitted] = await ctx.db
 						.select()
@@ -247,8 +301,23 @@ describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1")(
 					expect(
 						broadcast.mock.calls.filter(([raw]) => raw === operation!.rawTransaction),
 					).toHaveLength(1);
+
 					await runEscrowIncidents(worker);
 					expect(await operator.paused()).toBe(true);
+					await expect(client.simulateContract(transfer)).rejects.toThrow("Escrow_EnforcedPause");
+					await expect(client.simulateContract(withdrawal)).rejects.toThrow("Escrow_EnforcedPause");
+					const unpause = await wallet.writeContract({
+						address: escrow,
+						abi: EscrowAbi,
+						functionName: "unpause",
+					});
+					expect((await client.waitForTransactionReceipt({ hash: unpause })).status).toBe(
+						"success",
+					);
+					const withdrawn = await wallet.writeContract(withdrawal);
+					expect((await client.waitForTransactionReceipt({ hash: withdrawn })).status).toBe(
+						"success",
+					);
 					expect(events).toHaveLength(1);
 					expect(
 						await client.readContract({
@@ -258,6 +327,10 @@ describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1")(
 							args: [subSolver],
 						}),
 					).toBe(requested);
+					const transferred = await wallet.writeContract(transfer);
+					expect((await client.waitForTransactionReceipt({ hash: transferred })).status).toBe(
+						"success",
+					);
 				} finally {
 					await ctx.cleanup();
 				}

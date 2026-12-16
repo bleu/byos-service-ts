@@ -1,14 +1,21 @@
-import { eq } from "drizzle-orm";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { eq, sql } from "drizzle-orm";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
 import pino from "pino";
 import type { Address, Hex } from "viem";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { TestContext } from "../../../../test/setup.js";
 import { createTestDb } from "../../../../test/setup.js";
+import { createDb } from "../../../db/index.js";
 import {
 	auditEvents,
 	bufferEntries,
 	debitOperations,
 	deliveryObservations,
+	penaltyEntries,
 	proposals,
 	proposalsLog,
 	settlementAttempts,
@@ -17,6 +24,7 @@ import type { AuditEvent } from "../../../domain/audit.js";
 import type { DebitEscrow } from "../../../domain/penalty.js";
 import { insertAuditEvent } from "../../audit.js";
 import type { Candidate } from "../../candidate-store.js";
+import { runEscrowIncidents } from "../../escrow-incidents.js";
 import { recordSettlementNotification } from "../../settlement-attempts.js";
 import * as store from "../../storage.js";
 import { runBufferDebits, runNonSettlementDebits, runRevertDebits } from "../penalty.js";
@@ -173,6 +181,72 @@ function collectionOperator(collectedAmount: bigint) {
 }
 
 describe("revert debits", () => {
+	it("collects once when two workers start with the same unprocessed reverted settlement", async () => {
+		const shared = await createTestDb();
+		const replicaA = createDb(shared.url);
+		const replicaB = createDb(shared.url);
+		try {
+			const { id, tx } = await settleFailedProposal(SUB_SOLVER, shared.db);
+			const amount = C_L + 500n;
+			const operator = collectionOperator(amount);
+			let releasePricing!: () => void;
+			const pricingGate = new Promise<void>((resolve) => {
+				releasePricing = resolve;
+			});
+			// Both workers must see the unprocessed row before either can create a liability.
+			const settlementCost = vi.fn(async (_tx: Hex) => {
+				await pricingGate;
+				return 500n;
+			});
+			const worker = config({
+				...operator,
+				settlementCost,
+				nonceContext: async () => ({ key: "1:shared-operator", pendingNonce: 7 }),
+			});
+			const ticks = Promise.all([
+				runRevertDebits({ ...worker, db: replicaA.db, workerId: "replica-a" }, new Map()),
+				runRevertDebits({ ...worker, db: replicaB.db, workerId: "replica-b" }, new Map()),
+			]);
+			try {
+				await vi.waitFor(() => {
+					expect(settlementCost.mock.calls).toEqual([[tx], [tx]]);
+				});
+				expect(await shared.db.select().from(debitOperations)).toHaveLength(0);
+			} finally {
+				releasePricing();
+				await ticks;
+			}
+
+			expect(operator.signDebit).toHaveBeenCalledTimes(1);
+			expect(operator.broadcastSignedDebit).toHaveBeenCalledTimes(1);
+			const operations = await shared.db.select().from(debitOperations);
+			expect(operations).toHaveLength(1);
+			const [debit] = operations;
+			expect(debit).toMatchObject({
+				sourceKind: "revert",
+				sourceId: `proposal:${id}`,
+				status: "completed",
+				amount: amount.toString(),
+				collectedAmount: amount.toString(),
+				shortfall: "0",
+				transactionHash: PENALTY_TX,
+				operatorNonce: 7,
+			});
+			expect(await shared.db.select().from(penaltyEntries)).toMatchObject([
+				{
+					proposalId: id,
+					sourceOperationId: debit?.id,
+					collectionOperationId: debit?.id,
+					closed: true,
+				},
+			]);
+			expect((await store.getIncludingLog(shared.db, id))?.penaltyTxHash).toBe(PENALTY_TX);
+		} finally {
+			await Promise.all([replicaA.client.end(), replicaB.client.end()]);
+			await shared.cleanup();
+		}
+	});
+
 	it.each([100n, 0n])(
 		"records a revert collection of %s once without carrying debt",
 		async (collected) => {
@@ -1365,4 +1439,191 @@ describe("pending penalty debit after loss", () => {
 			await isolated.cleanup();
 		}
 	});
+});
+
+it("upgrades a populated pre-financial database and recovers its signed buffer debit once", async () => {
+	const migrations = new URL("../../../../drizzle/", import.meta.url);
+	const preCutover = await mkdtemp(join(tmpdir(), "byos-pre-financial-"));
+	try {
+		const journal = JSON.parse(
+			await readFile(new URL("meta/_journal.json", migrations), "utf8"),
+		) as {
+			entries: { idx: number; tag: string }[];
+		};
+		journal.entries = journal.entries.filter(({ idx }) => idx <= 17);
+		await mkdir(join(preCutover, "meta"));
+		await writeFile(join(preCutover, "meta/_journal.json"), JSON.stringify(journal));
+		await Promise.all(
+			journal.entries.map(({ tag }) =>
+				copyFile(new URL(`${tag}.sql`, migrations), join(preCutover, `${tag}.sql`)),
+			),
+		);
+		const legacy = await createTestDb(preCutover);
+		try {
+			// Seed using the pre-0018 schema, which has neither signed gas nor collection columns.
+			for (const id of [1, 2, 3]) {
+				await legacy.db.execute(sql`
+					INSERT INTO proposals (
+						id, sub_solver, order_uid, order_uid_hash, sell_amount, min_buy_amount,
+						quote_buy_amount, sell_token, buy_token, interactions, interactions_hash,
+						valid_until, nonce, signature, status, settlement_tx_hash
+					) VALUES (
+						${id}, ${SUB_SOLVER}, ${`0x${String(id).repeat(112)}`}, ${PENALTY_TX},
+						'100', '100', '100', ${SELL_TOKEN}, ${BUY_TOKEN}, '[]', ${PENALTY_TX},
+						'9999999999', ${String(id)}, '0xab', 'settled', ${PENALTY_TX}
+					)
+				`);
+			}
+			await legacy.db.execute(sql`
+				INSERT INTO buffer_entries
+					(id, sub_solver, proposal_id, order_uid, buy_token, delta, gap, native_token_amount, cleared)
+				VALUES (11, ${SUB_SOLVER}, 1, 'uid-1', ${BUY_TOKEN}, '90', '10', '10', false),
+				       (12, ${SUB_SOLVER}, 1, 'uid-1', ${BUY_TOKEN}, '90', '10', '10', true),
+				       (13, ${SUB_SOLVER}, 2, 'uid-2', ${BUY_TOKEN}, '80', '20', '20', false)
+			`);
+			const sourceId = `subsolver:${SUB_SOLVER}:entries:13`;
+			await legacy.db.execute(sql`
+				INSERT INTO debit_operations
+					(source_kind, source_id, sub_solver, amount, reason, status, raw_transaction, transaction_hash)
+				VALUES ('buffer', ${sourceId}, ${SUB_SOLVER}, '20', ${PENALTY_TX}, 'broadcasting', '0xab', ${PENALTY_TX})
+			`);
+
+			const upgrade = () => migrate(legacy.db, { migrationsFolder: fileURLToPath(migrations) });
+			await legacy.db.execute(
+				sql`UPDATE buffer_entries SET native_token_amount = '19' WHERE id = 13`,
+			);
+			await expect(upgrade()).rejects.toThrow("Unfinished buffer debit membership or amount");
+			// A failed upgrade rolls back 0021's deduplication and leaves the historical data intact.
+			expect(await legacy.db.execute(sql`SELECT id FROM buffer_entries ORDER BY id`)).toEqual([
+				{ id: "11" },
+				{ id: "12" },
+				{ id: "13" },
+			]);
+			await legacy.db.execute(
+				sql`UPDATE buffer_entries SET native_token_amount = '20' WHERE id = 13`,
+			);
+			await upgrade();
+			expect((await legacy.db.select().from(bufferEntries)).map(({ id }) => id).sort()).toEqual([
+				12, 13,
+			]);
+			expect(await legacy.db.select().from(deliveryObservations)).toMatchObject([
+				{ proposalId: 3 },
+			]);
+			const [migrated] = await legacy.db.select().from(debitOperations);
+			expect(migrated).toMatchObject({
+				sourceId,
+				rawTransaction: "0xab",
+				transactionHash: PENALTY_TX,
+				collectedAmount: null,
+			});
+			let landed = false;
+			const signDebit = vi.fn(async () => ({ rawTransaction: "0xcd" as Hex, hash: PENALTY_TX }));
+			const broadcastSignedDebit = vi.fn(async () => {
+				landed = true;
+				return PENALTY_TX;
+			});
+			const readExecutedDelta = vi.fn(async () => 100n);
+			const worker = {
+				...config({
+					settlementCost: async () => 0n,
+					readExecutedDelta,
+					signDebit,
+					broadcastSignedDebit,
+					debitOutcome: async () =>
+						landed ? { status: "succeeded" as const, collectedAmount: 20n, shortfall: 0n } : null,
+				}),
+				db: legacy.db,
+			};
+			await runBufferDebits(worker, new Map());
+			await runBufferDebits(worker, new Map());
+			expect(signDebit).not.toHaveBeenCalled();
+			expect(broadcastSignedDebit).toHaveBeenCalledExactlyOnceWith("0xab");
+			expect(readExecutedDelta).toHaveBeenCalledTimes(1);
+			expect(await legacy.db.select().from(debitOperations)).toMatchObject([
+				{ sourceId, status: "completed", collectedAmount: "20" },
+			]);
+		} finally {
+			await legacy.cleanup();
+		}
+	} finally {
+		await rm(preCutover, { recursive: true, force: true });
+	}
+});
+
+it("reserves distinct debit and pause nonces and recovers the saved pause bytes", async () => {
+	const shared = await createTestDb();
+	const replica = createDb(shared.url);
+	try {
+		await settleFailedProposal(SUB_SOLVER, shared.db);
+		const prior = await store.createDebitOperation(shared.db, {
+			sourceKind: "revert",
+			sourceId: "prior-shortfall",
+			subSolver: SUB_SOLVER,
+			amount: 1n,
+			reason: PENALTY_TX,
+		});
+		await store.claimDebitOperation(shared.db, prior.id, "incident-origin", 60);
+		await store.recordDebitCollection(shared.db, prior.id, "incident-origin", {
+			collectedAmount: 0n,
+			shortfall: 1n,
+		});
+		await store.completeDebitOperation(shared.db, prior.id, "incident-origin");
+
+		const debit = collectionOperator(C_L + 500n);
+		const pauseHash: Hex = `0x${"aa".repeat(32)}`;
+		const signPause = vi.fn(async (_nonce?: number) => ({
+			rawTransaction: "0xdead" as Hex,
+			hash: pauseHash,
+		}));
+		let paused = false;
+		let pauseAttempts = 0;
+		const broadcast = vi.fn(async (raw: Hex) => {
+			if (raw !== "0xdead") return debit.broadcastSignedDebit(raw);
+			if (++pauseAttempts === 1) throw new Error("broadcast unavailable");
+			paused = true;
+			return pauseHash;
+		});
+		const worker = {
+			...config({
+				...debit,
+				nonceContext: async () => ({ key: "1:shared-escrow-operator", pendingNonce: 7 }),
+				signPause,
+				paused: async () => paused,
+				transactionOutcome: async () => (paused ? "succeeded" : null),
+				broadcastSignedDebit: broadcast,
+			}),
+			db: shared.db,
+			workerId: "debit-worker",
+		};
+		// Prevent incidental pause processing by the debit tick so each worker owns its path.
+		const debitOnly = { ...worker, operator: { ...worker.operator, signPause: undefined } };
+		await Promise.all([
+			runRevertDebits(debitOnly, new Map()),
+			runEscrowIncidents({ ...worker, db: replica.db, workerId: "pause-worker" }),
+		]);
+		const operations = await shared.db.select().from(debitOperations);
+		const pause = operations.find(({ sourceKind }) => sourceKind === "escrow-pause");
+		const collected = operations.find(
+			({ sourceKind, id }) => sourceKind === "revert" && id !== prior.id,
+		);
+		expect([pause?.operatorNonce, collected?.operatorNonce].sort()).toEqual([7, 8]);
+		expect(collected).toMatchObject({
+			status: "completed",
+			collectedAmount: (C_L + 500n).toString(),
+		});
+		expect(pause).toMatchObject({ rawTransaction: "0xdead", transactionHash: pauseHash });
+		if (!pause) throw new Error("pause operation missing");
+
+		await shared.db
+			.update(debitOperations)
+			.set({ nextRetryAt: null })
+			.where(eq(debitOperations.id, pause.id));
+		await runEscrowIncidents({ ...worker, workerId: "pause-successor" });
+		expect(signPause).toHaveBeenCalledExactlyOnceWith(pause.operatorNonce);
+		expect(broadcast.mock.calls.filter(([raw]) => raw === "0xdead")).toHaveLength(2);
+		expect(await store.debitOperationStatus(shared.db, pause.id)).toBe("completed");
+	} finally {
+		await replica.client.end();
+		await shared.cleanup();
+	}
 });

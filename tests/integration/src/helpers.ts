@@ -185,7 +185,12 @@ export interface ProposalOverrides {
 
 let submissionNonce = 0n;
 
-export async function signAndSubmitProposal(app: Hono, overrides?: ProposalOverrides) {
+export async function signAndSubmitProposal(
+	app: Hono,
+	overrides?: ProposalOverrides,
+	options: { signer?: typeof SIGNER_ACCOUNT; setAuction?: (uid: Hex) => void } = {},
+) {
+	const signer = options.signer ?? SIGNER_ACCOUNT;
 	const orderUid = overrides?.orderUid ?? (`0x${"ab".repeat(56)}` as Hex);
 	const sellToken: Address = overrides?.sellToken ?? "0x1111111111111111111111111111111111111111";
 	const buyToken: Address = overrides?.buyToken ?? "0x2222222222222222222222222222222222222222";
@@ -218,14 +223,14 @@ export async function signAndSubmitProposal(app: Hono, overrides?: ProposalOverr
 		nonce,
 	};
 	const signature = await signProposal(
-		SIGN_FN,
-		proposalDomainFor(SIGNER_ACCOUNT.address),
+		makeSignFn(signer),
+		proposalDomainFor(signer.address),
 		proposal,
 		interactions,
 	);
 
 	const body = {
-		subSolverAddress: SIGNER_ACCOUNT.address,
+		subSolverAddress: signer.address,
 		orderUid,
 		sellToken,
 		buyToken,
@@ -244,7 +249,7 @@ export async function signAndSubmitProposal(app: Hono, overrides?: ProposalOverr
 	};
 
 	// Ensure POST /proposals finds this order in the active auction.
-	stubAuctionForOrder(orderUid);
+	(options.setAuction ?? stubAuctionForOrder)(orderUid);
 
 	const response = await app.request("/proposals", {
 		method: "POST",
