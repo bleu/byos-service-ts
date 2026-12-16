@@ -146,6 +146,9 @@ export const configSchema = z.object({
 		.max(78)
 		.default(DEFAULT_PROPOSAL_PAYLOAD_LIMITS.u256Digits),
 
+	// CoW token-list refresh (one hour). Membership is always enforced in production wiring.
+	TOKEN_LIST_REFRESH_INTERVAL_SECS: z.coerce.number().int().positive().default(3600),
+
 	// Timing
 	PENALTY_INTERVAL_SECS: z.coerce.number().default(12),
 	RETENTION_SWEEP_INTERVAL_SECS: z.coerce.number().default(300),

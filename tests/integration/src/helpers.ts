@@ -3,6 +3,7 @@ import { proposals as proposalsTable } from "@byos/byos/src/db/schema.js";
 import type { AuditEvent } from "@byos/byos/src/domain/audit.js";
 import type { BalanceCache } from "@byos/byos/src/domain/balance-cache.js";
 import type { RateLimiter } from "@byos/byos/src/domain/rate-limit.js";
+import type { TokenAllowlist } from "@byos/byos/src/domain/token-allowlist.js";
 import { acceptAll, type ValidateProposal } from "@byos/byos/src/domain/validator.js";
 import { createInternalApp, createPublicApp } from "@byos/byos/src/infra/api/index.js";
 import { _setLocalAuctionState } from "@byos/byos/src/infra/auction-state.js";
@@ -107,6 +108,7 @@ export interface TestApp {
  * several of them fire more requests from one signer than a live limiter
  * would allow. */
 export interface TestAppOverrides {
+	tokenAllowlist?: TokenAllowlist;
 	rateLimiter?: RateLimiter;
 	balances?: BalanceCache;
 	/** Per-IP allowance. Defaults to the loose production backstop. */
@@ -147,6 +149,7 @@ export async function createTestApp(overrides: TestAppOverrides = {}): Promise<T
 		maxProposalLifetimeSecs: MAX_PROPOSAL_LIFETIME_SECS,
 		cL: 10_000_000_000_000_000n, // 0.01 ETH — mainnet c_L
 		validator: overrides.validator ?? acceptAll,
+		tokenAllowlist: overrides.tokenAllowlist,
 		candidateStore,
 		onAuditEvent: (e: AuditEvent) => auditEvents.push(e),
 		rateLimiter: overrides.rateLimiter,

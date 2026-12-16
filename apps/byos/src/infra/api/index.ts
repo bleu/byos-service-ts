@@ -8,6 +8,7 @@ import type { BalanceCache } from "../../domain/balance-cache.js";
 import { unknownBalances } from "../../domain/balance-cache.js";
 import type { RateLimiter, TierParams } from "../../domain/rate-limit.js";
 import { allowAll } from "../../domain/rate-limit.js";
+import type { TokenAllowlist } from "../../domain/token-allowlist.js";
 import type { ValidateProposal } from "../../domain/validator.js";
 import type { CandidateStore } from "../candidate-store.js";
 import { errorHandler } from "./error.js";
@@ -35,6 +36,8 @@ export interface AppContext {
 	collateralRatioBps?: bigint;
 	validator: ValidateProposal;
 	candidateStore: CandidateStore;
+	/** Production supplies the shared snapshot; isolated test apps may omit it. */
+	tokenAllowlist?: TokenAllowlist;
 	solveBearerToken?: string;
 	selectorBufferMs?: number;
 	onAuditEvent: (event: AuditEvent) => void;
@@ -102,6 +105,7 @@ export function createPublicApp(ctx: PublicAppContext): Hono {
 		onAuditEvent: ctx.onAuditEvent,
 		validator: ctx.validator,
 		candidateStore: ctx.candidateStore,
+		tokenAllowlist: ctx.tokenAllowlist,
 		subsolverWhitelist: ctx.subsolverWhitelist,
 		verifyEip1271: ctx.verifyEip1271,
 		logger: ctx.logger,
@@ -132,6 +136,7 @@ export function createInternalApp(ctx: AppContext): Hono {
 		collateralRatioBps: ctx.collateralRatioBps,
 		db: ctx.db,
 		candidateStore: ctx.candidateStore,
+		tokenAllowlist: ctx.tokenAllowlist,
 		validator: ctx.validator,
 		onAuditEvent: ctx.onAuditEvent,
 		selectorBufferMs: ctx.selectorBufferMs,

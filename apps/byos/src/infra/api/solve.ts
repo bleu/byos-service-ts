@@ -14,6 +14,7 @@ import {
 	scoreProposal,
 	surplusToken,
 } from "../../domain/scoring.js";
+import { orderTokensAllowed, type TokenAllowlist } from "../../domain/token-allowlist.js";
 import type { ValidateProposal } from "../../domain/validator.js";
 import {
 	auctionOrderToRecord,
@@ -38,6 +39,7 @@ export interface SolveConfig {
 	collateralRatioBps?: bigint;
 	db: Db;
 	candidateStore: CandidateStore;
+	tokenAllowlist?: TokenAllowlist;
 	validator: ValidateProposal;
 	onAuditEvent: (event: AuditEvent) => void;
 	selectorBufferMs?: number;
@@ -190,6 +192,7 @@ export function createSolveRoute(config: SolveConfig) {
 		const selectedOrderUids = new Set<string>();
 
 		for (const order of auction.orders) {
+			if (config.tokenAllowlist && !orderTokensAllowed(config.tokenAllowlist, order)) continue;
 			// Also exclude cached candidates validated before this policy was deployed.
 			if (isSameAssetOrder(order, config.chainId)) continue;
 			// Guard cached candidates too: general Atomic Bundles are not supported yet.
@@ -339,9 +342,12 @@ export function createSolveRoute(config: SolveConfig) {
 				toFlush.map((candidate) => {
 					// Determine flush reason: SubsolverOutbid if the order was won by another sub-solver,
 					// AuctionClosed if the order had no winner.
-					const reason = selectedOrderUids.has(candidate.orderUid.toLowerCase())
-						? ("SubsolverOutbid" as const)
-						: ("AuctionClosed" as const);
+					const reason =
+						config.tokenAllowlist && !orderTokensAllowed(config.tokenAllowlist, candidate)
+							? ("TokenNotAllowed" as const)
+							: selectedOrderUids.has(candidate.orderUid.toLowerCase())
+								? ("SubsolverOutbid" as const)
+								: ("AuctionClosed" as const);
 
 					const flushBuyRefPrice = auction.tokens[candidate.buyToken]?.referencePrice ?? null;
 					return store

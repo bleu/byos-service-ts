@@ -34,6 +34,7 @@ export interface Queues {
 	balanceRefresh: Queue;
 	slackNotification: Queue;
 	outcome: Queue;
+	tokenListRefresh: Queue;
 }
 
 const PREFIX = "byos";
@@ -71,6 +72,15 @@ export function createQueues(connection: Redis, prefix = PREFIX): Queues {
 			prefix,
 			defaultJobOptions: OPERATIONAL_JOB_RETENTION,
 		}),
+		tokenListRefresh: new Queue("token-list-refresh", {
+			connection,
+			prefix,
+			defaultJobOptions: {
+				...OPERATIONAL_JOB_RETENTION,
+				attempts: 3,
+				backoff: { type: "exponential", delay: 60_000 },
+			},
+		}),
 		outcome: new Queue("outcome", {
 			connection,
 			prefix,
@@ -85,12 +95,18 @@ export interface JobSchedulerConfig {
 	balanceRefreshIntervalSecs: number;
 	/** How often the outcome worker checks for stale submitted proposals. */
 	outcomeCheckIntervalSecs: number;
+	tokenListRefreshIntervalSecs: number;
 }
 
 export async function setupJobSchedulers(
 	queues: Queues,
 	config: JobSchedulerConfig,
 ): Promise<void> {
+	await queues.tokenListRefresh.setGlobalConcurrency(1);
+	await queues.tokenListRefresh.upsertJobScheduler("token-list-refresh-tick", {
+		every: config.tokenListRefreshIntervalSecs * 1000,
+	});
+
 	await queues.retention.upsertJobScheduler("retention-sweep", {
 		every: config.retentionSweepIntervalSecs * 1000,
 	});

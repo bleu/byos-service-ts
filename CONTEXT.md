@@ -8,7 +8,7 @@ Domain vocabulary and the normative specification are in `docs/shared/` (a Git s
 
 | Package | What it is |
 |---|---|
-| `apps/byos` | The BYOS service: proposal API, solver engine, background workers (validation, retention, penalty, audit) |
+| `apps/byos` | The BYOS service: proposal API, solver engine, background workers (validation, retention, penalty, audit, token-list refresh) |
 | `apps/baseline-subsolver` | Baseline reference sub-solver client and e2e-test counterpart |
 | `packages/common` | Shared contract ABIs, EIP-712 encoding, DTOs, trampoline encoding |
 | `tests/integration` | API integration tests (in-process, no running service needed) |
