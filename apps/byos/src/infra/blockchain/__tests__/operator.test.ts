@@ -108,6 +108,7 @@ function receiptBody(
  * when `debitSucceeds` is false.
  */
 function fakeNode(opts?: {
+	gasEstimate?: bigint;
 	debitSucceeds?: boolean;
 	nullReceipts?: boolean;
 	settlementLogs?: RpcLog[];
@@ -126,7 +127,7 @@ function fakeNode(opts?: {
 			case "eth_getTransactionCount":
 				return "0x0";
 			case "eth_estimateGas":
-				return "0x186a0";
+				return `0x${(opts?.gasEstimate ?? 100_000n).toString(16)}`;
 			case "eth_gasPrice":
 			case "eth_maxPriorityFeePerGas":
 				return "0x3b9aca00";
@@ -208,6 +209,29 @@ function operatorAt(transport: ReturnType<typeof custom>): EscrowOperator {
 }
 
 describe("EscrowOperator", () => {
+	it.each([
+		[99_999n, 150_000n],
+		[100_000n, 150_000n],
+		[100_001n, 150_001n],
+	] as const)(
+		"signs both debit and pause at gas estimate %s with limit %s",
+		async (gasEstimate, gas) => {
+			const operator = operatorAt(fakeNode({ gasEstimate }).transport);
+			const debit = parseTransaction(
+				(await operator.signDebit(SUB_SOLVER, DEBIT_AMOUNT, SETTLEMENT_TX)).rawTransaction,
+			);
+			const pause = parseTransaction((await operator.signPause()).rawTransaction);
+			expect(debit.gas).toBe(gas);
+			expect(pause.gas).toBe(gas);
+			expect(decodeFunctionData({ abi: EscrowAbi, data: debit.data! }).args).toEqual([
+				SUB_SOLVER,
+				DEBIT_AMOUNT,
+				SETTLEMENT_TX,
+			]);
+			expect(decodeFunctionData({ abi: EscrowAbi, data: pause.data! }).functionName).toBe("pause");
+		},
+	);
+
 	it("settlement cost is gas used times effective gas price", async () => {
 		const node = fakeNode();
 		const cost = await operatorAt(node.transport).settlementCost(SETTLEMENT_TX);

@@ -1,4 +1,5 @@
 import { type CowOrder, OrderKind, OrderStatus, SigningScheme, TrampolineAbi } from "@byos/common";
+import { eq } from "drizzle-orm";
 import {
 	type Address,
 	encodeAbiParameters,
@@ -8,6 +9,7 @@ import {
 } from "viem";
 import { afterEach, expect, it } from "vitest";
 import { createTestDb } from "../../../../test/setup.js";
+import { proposals } from "../../../db/schema.js";
 import {
 	_clearLocalAuctionState,
 	_patchLocalGasPrice,
@@ -30,10 +32,11 @@ const SOLUTION_PRICES: store.SolutionPrices = {
 	clearingPrices: {},
 };
 
-it("admits pending siblings independently using persisted active exposure", async () => {
+it("prices persisted sibling exposure, including mixed historical and signed gas allowances", async () => {
 	const ctx = await createTestDb();
 	try {
 		let idCounter = 1;
+		let balance = 500_000_000_000_000n;
 		const insertSubmitted = async (nonce: bigint) => {
 			const orderUid = `0x${nonce.toString(16).padStart(2, "0").repeat(56)}`;
 			const candidate: Candidate = {
@@ -80,7 +83,7 @@ it("admits pending siblings independently using persisted active exposure", asyn
 		const client = {
 			getCode: async () => "0x6000",
 			getBlockNumber: async () => 1000n,
-			multicall: async () => [{ status: "success", result: 500_000_000_000_000n }],
+			multicall: async () => [{ status: "success", result: balance }],
 			readContract: async () => ADDRESS,
 			request: async () => [
 				{
@@ -184,6 +187,26 @@ it("admits pending siblings independently using persisted active exposure", asyn
 			createdAt: new Date(),
 			statusChangedAt: new Date(),
 		};
+		const newer = await insertSubmitted(3n);
+		await ctx.db
+			.update(proposals)
+			.set({ gasLimit: null, estimatedGas: null })
+			.where(eq(proposals.id, a.id));
+		await ctx.db
+			.update(proposals)
+			.set({ estimatedGas: "400000" })
+			.where(eq(proposals.id, newer.id));
+		// Three proportional caps of 4e14 wei, plus 100k legacy, 430k sibling, and 1.03m current gas.
+		balance = 1_200_000_000_000_000n + 1_560_000n;
+		expect((await validator.validate(bProposal))?.kind).toBe("accept");
+		balance -= 1n;
+		expect(await validator.validate(bProposal)).toMatchObject({
+			kind: "reject",
+			reason: "ExposureCapExceeded",
+		});
+
+		balance = 500_000_000_000_000n;
+		await store.transition(ctx.db, newer, "cancelled");
 		const blocked = await validator.validate(bProposal);
 		expect(blocked).toEqual({ kind: "reject", simulationRan: true, reason: "ExposureCapExceeded" });
 		// Once A leaves the live exposure set (cancelled), B is eligible.

@@ -2,6 +2,7 @@ import { eq, sql } from "drizzle-orm";
 import type { Address, Hex } from "viem";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { createTestDb, type TestContext } from "../../../test/setup.js";
+import { createDb } from "../../db/index.js";
 import {
 	debitOperations,
 	penaltyEntries,
@@ -25,9 +26,9 @@ afterAll(async () => {
 });
 const reason = `0x${"44".repeat(32)}` as Hex;
 let id = 100;
-async function liability(address: Address, amount: bigint) {
+async function liability(address: Address, amount: bigint, db = ctx.db) {
 	const proposalId = id++;
-	await ctx.db.insert(proposalsLog).values({
+	await db.insert(proposalsLog).values({
 		id: proposalId,
 		subSolver: address,
 		orderUid: `0x${proposalId.toString(16).padStart(112, "0")}`,
@@ -47,7 +48,7 @@ async function liability(address: Address, amount: bigint) {
 		settlementTxHash: reason,
 	});
 	await accumulatePenalty(
-		ctx.db,
+		db,
 		{
 			sourceKind: "revert",
 			sourceId: `proposal:${proposalId}`,
@@ -294,4 +295,85 @@ it("continues outbox delivery when the first event fails to enqueue", async () =
 		audit,
 	});
 	expect(audit).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a new liability outside a reserved batch and never recollects a partial shortfall", async () => {
+	const address = "0x8888888888888888888888888888888888888888";
+	const first = await liability(address, 60n);
+	const second = await liability(address, 40n);
+	const writer = createDb(ctx.url);
+	let third: number | undefined;
+	const collect = vi.fn(async (operation: store.DebitOperation) => {
+		// Reserve has committed by the time collection starts. Insert via another connection.
+		third = await liability(address, 20n, writer.db);
+		const owner = "partial-collector";
+		await store.claimDebitOperation(ctx.db, operation.id, owner, 60);
+		expect(
+			await store.recordDebitCollection(ctx.db, operation.id, owner, {
+				collectedAmount: 70n,
+				shortfall: 30n,
+			}),
+		).toBe(true);
+		return {
+			operationId: operation.id,
+			owner,
+			hash: reason,
+			requestedAmount: operation.amount,
+			collectedAmount: 70n,
+			shortfall: 30n,
+		};
+	});
+	const worker = {
+		db: ctx.db,
+		minCollateral: 500n,
+		effectiveBalance: async () => 10_000n,
+		collect,
+		audit: async () => {},
+	};
+	try {
+		await runPenaltyCollections(worker);
+		expect(collect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ amount: 100n }));
+		const batch = collect.mock.calls[0]?.[0];
+		const entries = await ctx.db.select().from(penaltyEntries).orderBy(penaltyEntries.id);
+		expect(
+			entries.filter((entry) => [first, second, third].includes(entry.proposalId)),
+		).toMatchObject([
+			{ proposalId: first, collectionOperationId: batch?.id, closed: true },
+			{ proposalId: second, collectionOperationId: batch?.id, closed: true },
+			{ proposalId: third, collectionOperationId: null, closed: false },
+		]);
+		const sources = await ctx.db
+			.select()
+			.from(debitOperations)
+			.where(eq(debitOperations.subSolver, address));
+		expect(sources).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					sourceId: `proposal:${first}`,
+					collectedAmount: "60",
+					shortfall: "0",
+				}),
+				expect.objectContaining({
+					sourceId: `proposal:${second}`,
+					collectedAmount: "10",
+					shortfall: "30",
+				}),
+				expect.objectContaining({
+					sourceId: `proposal:${third}`,
+					collectedAmount: null,
+					shortfall: null,
+				}),
+			]),
+		);
+		expect(await pendingPenaltyBalance(ctx.db, address)).toBe(20n);
+		const toppedUp = collector(address, 20_000n);
+		await toppedUp.run();
+		expect(toppedUp.calls).toEqual([]);
+		await liability(address, 80n, writer.db);
+		await toppedUp.run();
+		expect(toppedUp.calls).toEqual([100n]);
+		expect(await pendingPenaltyBalance(ctx.db, address)).toBe(0n);
+	} finally {
+		await writer.client.end();
+	}
 });

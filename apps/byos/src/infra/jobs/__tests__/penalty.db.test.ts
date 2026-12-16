@@ -24,6 +24,7 @@ import type { AuditEvent } from "../../../domain/audit.js";
 import type { DebitEscrow } from "../../../domain/penalty.js";
 import { insertAuditEvent } from "../../audit.js";
 import type { Candidate } from "../../candidate-store.js";
+import { runEscrowIncidents } from "../../escrow-incidents.js";
 import { recordSettlementNotification } from "../../settlement-attempts.js";
 import * as store from "../../storage.js";
 import { runBufferDebits, runNonSettlementDebits, runRevertDebits } from "../penalty.js";
@@ -1546,5 +1547,83 @@ it("upgrades a populated pre-financial database and recovers its signed buffer d
 		}
 	} finally {
 		await rm(preCutover, { recursive: true, force: true });
+	}
+});
+
+it("reserves distinct debit and pause nonces and recovers the saved pause bytes", async () => {
+	const shared = await createTestDb();
+	const replica = createDb(shared.url);
+	try {
+		await settleFailedProposal(SUB_SOLVER, shared.db);
+		const prior = await store.createDebitOperation(shared.db, {
+			sourceKind: "revert",
+			sourceId: "prior-shortfall",
+			subSolver: SUB_SOLVER,
+			amount: 1n,
+			reason: PENALTY_TX,
+		});
+		await store.claimDebitOperation(shared.db, prior.id, "incident-origin", 60);
+		await store.recordDebitCollection(shared.db, prior.id, "incident-origin", {
+			collectedAmount: 0n,
+			shortfall: 1n,
+		});
+		await store.completeDebitOperation(shared.db, prior.id, "incident-origin");
+
+		const debit = collectionOperator(C_L + 500n);
+		const pauseHash: Hex = `0x${"aa".repeat(32)}`;
+		const signPause = vi.fn(async (_nonce?: number) => ({
+			rawTransaction: "0xdead" as Hex,
+			hash: pauseHash,
+		}));
+		let paused = false;
+		let pauseAttempts = 0;
+		const broadcast = vi.fn(async (raw: Hex) => {
+			if (raw !== "0xdead") return debit.broadcastSignedDebit(raw);
+			if (++pauseAttempts === 1) throw new Error("broadcast unavailable");
+			paused = true;
+			return pauseHash;
+		});
+		const worker = {
+			...config({
+				...debit,
+				nonceContext: async () => ({ key: "1:shared-escrow-operator", pendingNonce: 7 }),
+				signPause,
+				paused: async () => paused,
+				transactionOutcome: async () => (paused ? "succeeded" : null),
+				broadcastSignedDebit: broadcast,
+			}),
+			db: shared.db,
+			workerId: "debit-worker",
+		};
+		// Prevent incidental pause processing by the debit tick so each worker owns its path.
+		const debitOnly = { ...worker, operator: { ...worker.operator, signPause: undefined } };
+		await Promise.all([
+			runRevertDebits(debitOnly, new Map()),
+			runEscrowIncidents({ ...worker, db: replica.db, workerId: "pause-worker" }),
+		]);
+		const operations = await shared.db.select().from(debitOperations);
+		const pause = operations.find(({ sourceKind }) => sourceKind === "escrow-pause");
+		const collected = operations.find(
+			({ sourceKind, id }) => sourceKind === "revert" && id !== prior.id,
+		);
+		expect([pause?.operatorNonce, collected?.operatorNonce].sort()).toEqual([7, 8]);
+		expect(collected).toMatchObject({
+			status: "completed",
+			collectedAmount: (C_L + 500n).toString(),
+		});
+		expect(pause).toMatchObject({ rawTransaction: "0xdead", transactionHash: pauseHash });
+		if (!pause) throw new Error("pause operation missing");
+
+		await shared.db
+			.update(debitOperations)
+			.set({ nextRetryAt: null })
+			.where(eq(debitOperations.id, pause.id));
+		await runEscrowIncidents({ ...worker, workerId: "pause-successor" });
+		expect(signPause).toHaveBeenCalledExactlyOnceWith(pause.operatorNonce);
+		expect(broadcast.mock.calls.filter(([raw]) => raw === "0xdead")).toHaveLength(2);
+		expect(await store.debitOperationStatus(shared.db, pause.id)).toBe("completed");
+	} finally {
+		await replica.client.end();
+		await shared.cleanup();
 	}
 });
