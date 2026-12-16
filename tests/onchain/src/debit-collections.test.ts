@@ -178,7 +178,7 @@ describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1")(
 					});
 					await store.applyLostOutcome(ctx.db, 1, "UnknownOutput");
 					const operator = new EscrowOperator(wallet, client, escrow, factory);
-					const sign = vi.spyOn(operator, "signDebit");
+					const sign = vi.spyOn(operator, "prepareDebit");
 					const broadcast = vi.spyOn(operator, "broadcastSignedDebit");
 					const events: AuditEvent[] = [];
 					const worker = {
@@ -310,7 +310,9 @@ describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1")(
 					args: [subSolver, 1n, reason],
 				}),
 			});
-			const signed = await operator.signDebit(subSolver, 100n, reason);
+			const prepare = await operator.prepareDebit(subSolver, 100n, reason);
+			const { pendingNonce } = await operator.nonceContext();
+			const signed = await prepare(pendingNonce);
 			const sweeper = privateKeyToAccount(`0x${"02".repeat(32)}` as Hex);
 			await createTestClient({ mode: "anvil", chain: foundry, transport }).setBalance({
 				address: sweeper.address,

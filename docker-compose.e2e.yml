@@ -42,7 +42,6 @@ services:
       LOG_LEVEL: debug
       JSON_LOGS: "true"
       VALIDATION_INTERVAL_SECS: "4"
-      MAX_PROPOSAL_SLIPPAGE_BPS: "600"
     ports:
       - "19585:9585"
       - "19586:9586"

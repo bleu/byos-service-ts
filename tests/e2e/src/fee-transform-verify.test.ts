@@ -54,7 +54,8 @@ describe("fee transform verification (COW-1240)", () => {
 		const quoteBuyAmount = amounts[1];
 		if (quoteBuyAmount === undefined) throw new Error("missing quote");
 		timing("Uniswap quote fetched");
-		const minBuyAmount = (quoteBuyAmount * 95n) / 100n;
+		const traderBuyLimit = (quoteBuyAmount * 95n) / 100n;
+		const minBuyAmount = quoteBuyAmount;
 
 		// 2. Place GPv2 order
 		const validTo = Math.floor(Date.now() / 1000) + 600;
@@ -63,7 +64,7 @@ describe("fee transform verification (COW-1240)", () => {
 			buyToken,
 			receiver: ACCOUNTS.trader.address,
 			sellAmount,
-			buyAmount: minBuyAmount,
+			buyAmount: traderBuyLimit,
 			validTo,
 			appData: pad("0x00", { size: 32 }),
 			feeAmount: 0n,
@@ -211,7 +212,7 @@ describe("fee transform verification (COW-1240)", () => {
 		);
 
 		// Fee must be positive, less than surplus, and less than the full buy amount
-		const surplus = quoteBuyAmount - minBuyAmount;
+		const surplus = quoteBuyAmount - traderBuyLimit;
 		expect(creditedBuy).toBeLessThan(quoteBuyAmount);
 		expect(protocolFee).toBeGreaterThan(0n);
 		expect(protocolFee).toBeLessThan(surplus); // fee never exceeds surplus

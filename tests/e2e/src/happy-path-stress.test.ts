@@ -103,9 +103,10 @@ it(`all ${N} concurrent orders settle with overlapping sub-solver proposals`, {
 	const timing = createTimingLog(`stress ${N} orders`);
 	// 1. Quote — read-only, instant.
 	const amounts = await getAmountsOut(publicClient, SELL_AMOUNT, [SELL_TOKEN, BUY_TOKEN]);
-	const quoteBuyAmount = amounts[1];
-	if (quoteBuyAmount === undefined) throw new Error("missing quote buy amount");
-	const minBuyAmount = (quoteBuyAmount * 9990n) / 10000n; // Floor leaves room for the competing quote.
+	const expectedBuyAmount = amounts[1];
+	if (expectedBuyAmount === undefined) throw new Error("missing quote buy amount");
+	// Earlier fills in the burst can lower the router output for later orders.
+	const quoteBuyAmount = (expectedBuyAmount * 99n) / 100n;
 
 	// 2. Submit N orders in parallel.
 	//    Each gets a unique validTo so the GPv2 UID is distinct (no on-chain nonce needed).
@@ -147,11 +148,19 @@ it(`all ${N} concurrent orders settle with overlapping sub-solver proposals`, {
 			winner: subSolverIndex === winner,
 		}));
 	});
-	const interactions = buildSellInteractions(SELL_TOKEN, BUY_TOKEN, SELL_AMOUNT, minBuyAmount);
 	const proposalResults = await submitProposalBurstUntilSettled(
 		assignments.map((assignment) => {
 			const subSolver = subSolvers[assignment.subSolverIndex];
 			if (!subSolver) throw new Error("missing sub-solver");
+			const signedBuyAmount = assignment.winner
+				? quoteBuyAmount
+				: (quoteBuyAmount * 9995n) / 10000n;
+			const interactions = buildSellInteractions(
+				SELL_TOKEN,
+				BUY_TOKEN,
+				SELL_AMOUNT,
+				signedBuyAmount,
+			);
 			return {
 				...assignment,
 				params: {
@@ -160,8 +169,8 @@ it(`all ${N} concurrent orders settle with overlapping sub-solver proposals`, {
 					sellToken: SELL_TOKEN,
 					buyToken: BUY_TOKEN,
 					sellAmount: SELL_AMOUNT,
-					minBuyAmount,
-					quoteBuyAmount: assignment.winner ? quoteBuyAmount : (quoteBuyAmount * 9995n) / 10000n,
+					minBuyAmount: signedBuyAmount,
+					quoteBuyAmount: signedBuyAmount,
 					gasLimit: 1_000_000n,
 					interactions,
 					validUntilOffset: 300,
