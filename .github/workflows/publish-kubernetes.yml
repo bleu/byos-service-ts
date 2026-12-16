@@ -1,0 +1,159 @@
+name: Publish Kubernetes images
+
+on:
+  workflow_dispatch:
+    inputs:
+      propose:
+        description: Propose an Avalanche staging release after image verification
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      propose:
+        type: boolean
+        default: false
+    secrets:
+      INFRA_APP_PRIVATE_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-kubernetes-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  lint:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/lint.yml
+
+  test:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/test.yml
+
+  publish:
+    if: "!cancelled() && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || (needs.lint.result == 'success' && needs.test.result == 'success'))"
+    needs: [lint, test]
+    name: Publish ${{ matrix.component }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: service
+            dockerfile: Dockerfile
+            image: ghcr.io/bleu/byos-service-ts
+            entrypoint: apps/byos/dist/index.js
+          - component: admin
+            dockerfile: apps/admin/Dockerfile
+            image: ghcr.io/bleu/byos-service-ts-admin
+            entrypoint: apps/admin/server.js
+    permissions:
+      contents: read
+      packages: write
+    env:
+      LOCAL_IMAGE: byos-${{ matrix.component }}:checked
+      IMAGE: ${{ matrix.image }}
+      DOCKERFILE: ${{ matrix.dockerfile }}
+      ENTRYPOINT: ${{ matrix.entrypoint }}
+      COMPONENT: ${{ matrix.component }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and check the ARM64 image
+        run: |
+          context="$RUNNER_TEMP/byos-context"
+          mkdir "$context"
+          git archive HEAD | tar -x -C "$context"
+          docker build --platform linux/arm64 --file "$context/$DOCKERFILE" --tag "$LOCAL_IMAGE" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" "$context"
+          test "$(docker image inspect --format '{{.Architecture}}' "$LOCAL_IMAGE")" = arm64
+          docker run --rm --network none --user 1000:1000 --entrypoint node "$LOCAL_IMAGE" --check "$ENTRYPOINT"
+          if [ "$COMPONENT" = service ]; then
+            docker run --rm --network none --user 1000:1000 --entrypoint node "$LOCAL_IMAGE" \
+              --check apps/binance-subsolver/dist/index.js
+          fi
+      - name: Audit the checked image
+        uses: aquasecurity/trivy-action@8f28faec26515256b6d22074d1d2a8986f4cbd87
+        with:
+          version: v0.76.1
+          image-ref: ${{ env.LOCAL_IMAGE }}
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish the exact checked image
+        run: |
+          tag="$IMAGE:git-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker tag "$LOCAL_IMAGE" "$tag"
+          docker push "$tag"
+          ref=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$tag" | awk -v prefix="$IMAGE@" 'index($0,prefix)==1')
+          digest="${ref#"$IMAGE@"}"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf '%s\n' "$digest" > "$RUNNER_TEMP/$COMPONENT.digest"
+          printf '%s\n' "$ref" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: byos-${{ matrix.component }}-digest
+          overwrite: true
+          path: ${{ runner.temp }}/${{ matrix.component }}.digest
+          if-no-files-found: error
+          retention-days: 7
+
+  propose:
+    needs: publish
+    if: inputs.propose && vars.BYOS_AVAX_STAGING_AUTO_PROMOTION_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Verify the source is still current
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [ "$current" = "$GITHUB_SHA" ]; then
+            printf 'current=true\n' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.source.outputs.current == 'true'
+        with:
+          path: source
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: steps.source.outputs.current == 'true'
+        with:
+          pattern: byos-*-digest
+          path: digests
+          merge-multiple: true
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        if: steps.source.outputs.current == 'true'
+        id: infra-app
+        with:
+          app-id: ${{ vars.INFRA_APP_ID }}
+          private-key: ${{ secrets.INFRA_APP_PRIVATE_KEY }}
+          owner: bleu
+          repositories: bleu-infra
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@v4
+        if: steps.source.outputs.current == 'true'
+        with:
+          repository: bleu/bleu-infra
+          ref: main
+          path: infra
+          token: ${{ steps.infra-app.outputs.token }}
+      - name: Propose a single release for both images
+        if: steps.source.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ steps.infra-app.outputs.token }}
+        run: python3 source/scripts/deployment/propose-kubernetes-release.py infra digests

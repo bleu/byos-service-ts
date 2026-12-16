@@ -9,6 +9,9 @@ import {
 const addressPattern = /^0x[0-9a-fA-F]{40}$/;
 
 export const configSchema = z.object({
+	/** Docker sets production for both production and staging deployments. */
+	NODE_ENV: z.string().optional(),
+
 	// Required
 	DATABASE_URL: z.string(),
 	REDIS_URL: z.string().default("redis://localhost:6379"),
@@ -49,7 +52,7 @@ export const configSchema = z.object({
 				.filter(Boolean);
 		}),
 
-	// Auth
+	// Auth (required when NODE_ENV=production)
 	SOLVE_BEARER_TOKEN: z.string().optional(),
 	/** Comma-separated list of allowed sub-solver addresses (e.g. 0xabc...,0x123...).
 	 * If absent or empty, all sub-solvers are admitted. */
@@ -74,7 +77,7 @@ export const configSchema = z.object({
 	ESCROW_ADDRESS: z.string().regex(addressPattern, "Must be a valid 0x-prefixed address"),
 	/** When set, used as the `from` address for simulation and skips the
 	 * dummy-submitter state override — the address must already hold
-	 * SUBMITTER_ROLE on the Escrow contract. */
+	 * SUBMITTER_ROLE on the Escrow contract. Required when NODE_ENV=production. */
 	SUBMITTER_ADDRESS: z
 		.string()
 		.regex(addressPattern, "Must be a valid 0x-prefixed address")
@@ -223,6 +226,23 @@ const refinedConfigSchema = configSchema.superRefine((cfg, ctx) => {
 				path: [field],
 				message: "must be zero for the v1 slippage policy",
 			});
+	}
+
+	if (cfg.NODE_ENV === "production") {
+		if (!cfg.SOLVE_BEARER_TOKEN?.trim()) {
+			ctx.addIssue({
+				code: z.ZodIssueCode.custom,
+				path: ["SOLVE_BEARER_TOKEN"],
+				message: "must be nonblank when NODE_ENV is production",
+			});
+		}
+		if (!cfg.SUBMITTER_ADDRESS) {
+			ctx.addIssue({
+				code: z.ZodIssueCode.custom,
+				path: ["SUBMITTER_ADDRESS"],
+				message: "required when NODE_ENV is production",
+			});
+		}
 	}
 
 	if (cfg.SUBSOLVERS_ENDPOINTS.length > 0 && !cfg.SUBSOLVER_BEARER) {

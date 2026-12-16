@@ -147,6 +147,71 @@ describe("parseConfig", () => {
 	});
 });
 
+describe("production configuration", () => {
+	const token = "driver-secret._~+/-==";
+	const submitter = "0x1111111111111111111111111111111111111111";
+	const production = {
+		...base,
+		NODE_ENV: "production",
+		SOLVE_BEARER_TOKEN: token,
+		SUBMITTER_ADDRESS: submitter,
+	};
+
+	it.each([undefined, "development", "test"])(
+		"keeps security settings optional with NODE_ENV=%s without changing the mode",
+		(NODE_ENV) => {
+			const config = parseConfig({ ...base, NODE_ENV });
+			expect(config.NODE_ENV).toBe(NODE_ENV);
+			expect(config.SOLVE_BEARER_TOKEN).toBeUndefined();
+			expect(config.SUBMITTER_ADDRESS).toBeUndefined();
+		},
+	);
+
+	it("accepts production settings and preserves the configured values", () => {
+		const config = parseConfig(production);
+		expect(config.NODE_ENV).toBe("production");
+		expect(config.SOLVE_BEARER_TOKEN).toBe(token);
+		expect(config.SUBMITTER_ADDRESS).toBe(submitter);
+	});
+
+	it.each([undefined, "", " ", "\t\n"])(
+		"rejects a missing or blank production bearer token: %j",
+		(SOLVE_BEARER_TOKEN) => {
+			expect(() => parseConfig({ ...production, SOLVE_BEARER_TOKEN })).toThrow(
+				/SOLVE_BEARER_TOKEN: must be nonblank when NODE_ENV is production/,
+			);
+		},
+	);
+
+	it.each([undefined, "", "not-an-address", "0x1234"])(
+		"rejects a missing or invalid production submitter: %j",
+		(SUBMITTER_ADDRESS) => {
+			expect(() => parseConfig({ ...production, SUBMITTER_ADDRESS })).toThrow(/SUBMITTER_ADDRESS:/);
+		},
+	);
+
+	it("reports both missing production settings", () => {
+		expect(() => parseConfig({ ...base, NODE_ENV: "production" })).toThrow(
+			/SOLVE_BEARER_TOKEN:[\s\S]*SUBMITTER_ADDRESS:/,
+		);
+	});
+
+	it("does not expose the production token in logs or validation errors", () => {
+		const logged = safeConfigForLogging(parseConfig(production));
+		expect(logged.SOLVE_BEARER_TOKEN).toBe("<redacted>");
+		expect(JSON.stringify(logged)).not.toContain(token);
+		let message = "";
+		try {
+			parseConfig({ ...production, SUBMITTER_ADDRESS: undefined });
+		} catch (error) {
+			if (!(error instanceof Error)) throw error;
+			message = error.message;
+		}
+		expect(message).toContain("SUBMITTER_ADDRESS:");
+		expect(message).not.toContain(token);
+	});
+});
+
 describe("SUBSOLVER_WHITELIST", () => {
 	it("is null when not set", () => {
 		expect(parseConfig(base).SUBSOLVER_WHITELIST).toBeNull();

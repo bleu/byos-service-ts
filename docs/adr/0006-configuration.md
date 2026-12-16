@@ -32,6 +32,20 @@ Secrets (`DATABASE_URL`, `RPC_URL`, `OPERATOR_PRIVATE_KEY`, `SOLVE_BEARER_TOKEN`
 
 `ORDERBOOK_URL` and `SETTLEMENT_ADDRESS` resolve automatically from `CHAIN_ID` via the cow-sdk and only need to be set for barn/staging overrides.
 
+### Production authentication and simulation identity
+
+When `NODE_ENV=production`, require a nonblank `SOLVE_BEARER_TOKEN` and a valid
+`SUBMITTER_ADDRESS` at startup. Optional authentication and dummy simulation
+identity are useful during development, but allowing a deployed service to omit
+them silently leaves internal mutations unauthenticated and permits routes to
+recognize a simulation-only sender. Fail-fast validation makes these choices
+explicit before any infrastructure is opened.
+
+Use the runtime image's existing `NODE_ENV=production` setting, shared by staging
+and production, rather than introducing a second environment selector. Other
+values and an absent `NODE_ENV` retain optional settings without a new default.
+Address validation checks format; deployment owns granting the submitter's role.
+
 ### Protocol deployment metadata
 
 `FLASH_LOAN_ROUTER` is an optional override for local/custom deployments. Without it,
