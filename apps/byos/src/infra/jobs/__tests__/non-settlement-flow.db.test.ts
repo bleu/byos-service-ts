@@ -497,6 +497,37 @@ it("charges the revert instead when the abandonment debit was never signed", asy
 	expect(w.sign).toHaveBeenCalledExactlyOnceWith(subSolver, cap, hash);
 });
 
+it("retries the audit for a pre-cutover signed non-settlement debit", async () => {
+	const id = await bid();
+	await notify(id, "settlementStarted");
+	await notify(id, "cancelled");
+	const attempt = await attemptFor(id);
+	const operation = await store.createDebitOperation(ctx.db, {
+		sourceKind: "non-settlement",
+		sourceId: `attempt:${attempt.id}`,
+		subSolver,
+		amount: cancellationAmount,
+		reason: hash,
+	});
+	await store.claimDebitOperation(ctx.db, operation.id, "old-worker", 60);
+	await store.persistSignedDebit(ctx.db, operation.id, "old-worker", "0xab", hash);
+	await store.recordDebitFailure(ctx.db, operation.id, "old-worker", "restart");
+	const w = worker();
+	const enqueue = vi
+		.fn()
+		.mockRejectedValueOnce(new Error("Redis unavailable"))
+		.mockResolvedValue(undefined);
+	await runNonSettlementDebits({ ...w.config, enqueueFinancialAudit: enqueue }, new Map());
+	await runNonSettlementDebits(
+		{ ...w.config, workerId: "new-worker", enqueueFinancialAudit: enqueue },
+		new Map(),
+	);
+	expect(w.sign).not.toHaveBeenCalled();
+	expect(w.config.operator.broadcastSignedDebit).toHaveBeenCalledExactlyOnceWith("0xab");
+	expect(enqueue).toHaveBeenCalledTimes(2);
+	expect(enqueue.mock.calls[0]?.[0].idempotencyKey).toBe(enqueue.mock.calls[1]?.[0].idempotencyKey);
+});
+
 it("preserves a landed debit hash if the live proposal is transitioned afterwards", async () => {
 	const id = await bid();
 	// Persist the financial evidence before the independent lifecycle write.

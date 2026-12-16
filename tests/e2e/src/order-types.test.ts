@@ -58,10 +58,11 @@ describe("order types", () => {
 		timing("Uniswap quote fetched");
 		const expectedBuyAmount = amounts[1];
 		if (expectedBuyAmount === undefined) throw new Error("missing sell quote");
-		const minBuyAmount = (expectedBuyAmount * 95n) / 100n;
+		const traderBuyLimit = (expectedBuyAmount * 95n) / 100n;
+		const minBuyAmount = expectedBuyAmount;
 
 		// 2. Compute the order's limit buy amount (scaled to full order)
-		const orderBuyAmount = (minBuyAmount * orderSellAmount) / proposalSellAmount;
+		const orderBuyAmount = (traderBuyLimit * orderSellAmount) / proposalSellAmount;
 
 		// 3. Place partially fillable GPv2 order
 		const validTo = Math.floor(Date.now() / 1000) + 600;

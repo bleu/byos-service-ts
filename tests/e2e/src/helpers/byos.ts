@@ -329,7 +329,14 @@ export async function submitProposalUntilTrade(
 				if (["settleFailed", "penalized", "simFailed"].includes(proposal.status)) {
 					throw new Error(`Settlement failed: ${lastObservation}`);
 				}
-				if (proposal.status === "rejected" && proposal.rejectionReason !== "AuctionClosed") {
+				// An auction rollover can admit two of our proposals before either is selected.
+				const competingOwnProposal =
+					proposal.rejectionReason === "SubsolverOutbid" && ids.length > 1;
+				if (
+					proposal.status === "rejected" &&
+					proposal.rejectionReason !== "AuctionClosed" &&
+					!competingOwnProposal
+				) {
 					throw new Error(`Proposal rejected: ${lastObservation}`);
 				}
 			}

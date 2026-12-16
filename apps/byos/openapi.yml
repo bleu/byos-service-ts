@@ -686,6 +686,7 @@ components:
         callData:
           $ref: "#/components/schemas/HexBytes"
     CreateProposalRequest:
+      description: V1 requires minBuyAmount and quoteBuyAmount to be equal.
       type: object
       required:
         - orderUid
@@ -1097,7 +1098,13 @@ components:
         - outstandingBalance
         - threshold
         - entries
+        - slippage
+        - pendingPenaltyBalance
       properties:
+        pendingPenaltyBalance:
+          description: Outstanding penalty liabilities in native-token wei, as a decimal string.
+          allOf:
+            - $ref: "#/components/schemas/U256"
         outstandingBalance:
           description: |
             Signed sum of all uncleared `nativeTokenAmount` values, in

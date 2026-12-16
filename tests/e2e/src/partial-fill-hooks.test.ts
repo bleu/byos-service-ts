@@ -116,9 +116,10 @@ describe("partial fill with hooks", () => {
 		]);
 		if (expectedBuyAmount === undefined) throw new Error("missing quote");
 		timing("permit signed, hooks registered, quote fetched");
-		const minBuyAmount = (expectedBuyAmount * 95n) / 100n;
+		const traderBuyLimit = (expectedBuyAmount * 95n) / 100n;
+		const minBuyAmount = expectedBuyAmount;
 		// Scale the limit price from the fill amount to the full order amount
-		const orderBuyAmount = (minBuyAmount * orderSellAmount) / fillAmount;
+		const orderBuyAmount = (traderBuyLimit * orderSellAmount) / fillAmount;
 
 		// 6. Submit the partially fillable order with hooks in appData.
 		//    No VaultRelayer approve — the permit pre-hook handles it.

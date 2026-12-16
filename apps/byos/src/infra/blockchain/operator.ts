@@ -58,6 +58,16 @@ export class EscrowOperator {
 		return { key: `${chainId}:${account.address.toLowerCase()}`, pendingNonce };
 	}
 
+	async prepareDebit(subSolver: Address, amount: bigint, reason: Hex) {
+		const { request, account } = await this.prepareCall(
+			this.debitCalldata(subSolver, amount, reason),
+		);
+		return async (nonce: number) => {
+			const rawTransaction = await account.signTransaction({ ...request, nonce });
+			return { rawTransaction, hash: keccak256(rawTransaction) };
+		};
+	}
+
 	/** Produces stable bytes which callers must persist before broadcasting. */
 
 	async signDebit(
@@ -66,15 +76,17 @@ export class EscrowOperator {
 		reason: Hex,
 		nonce?: number,
 	): Promise<{ rawTransaction: Hex; hash: Hex }> {
-		return this.signCall(
-			encodeFunctionData({
-				abi: EscrowAbi,
-				functionName: "debit",
-				args: [subSolver, amount, reason],
-			}),
-			nonce,
-		);
+		return this.signCall(this.debitCalldata(subSolver, amount, reason), nonce);
 	}
+
+	private debitCalldata(subSolver: Address, amount: bigint, reason: Hex) {
+		return encodeFunctionData({
+			abi: EscrowAbi,
+			functionName: "debit",
+			args: [subSolver, amount, reason],
+		});
+	}
+
 	async signPause(nonce?: number): Promise<{ rawTransaction: Hex; hash: Hex }> {
 		return this.signCall(encodeFunctionData({ abi: EscrowAbi, functionName: "pause" }), nonce);
 	}
@@ -107,6 +119,12 @@ export class EscrowOperator {
 		};
 	}
 	private async signCall(data: Hex, nonce?: number): Promise<{ rawTransaction: Hex; hash: Hex }> {
+		const { request, account } = await this.prepareCall(data, nonce);
+		const rawTransaction = await account.signTransaction(request);
+		return { rawTransaction, hash: keccak256(rawTransaction) };
+	}
+
+	private async prepareCall(data: Hex, nonce?: number) {
 		const account = this.walletClient.account;
 		if (!account?.signTransaction) throw new Error("escrow operator cannot sign transactions");
 		const request = await this.walletClient.prepareTransactionRequest({
@@ -123,10 +141,7 @@ export class EscrowOperator {
 		const paddedGas = request.gas + 50_000n;
 		request.gas = paddedGas < 150_000n ? 150_000n : paddedGas;
 		const { account: _requestAccount, chain: _requestChain, ...transaction } = request;
-		const rawTransaction = await account.signTransaction(
-			transaction as Parameters<typeof account.signTransaction>[0],
-		);
-		return { rawTransaction, hash: keccak256(rawTransaction) };
+		return { account, request: transaction as Parameters<typeof account.signTransaction>[0] };
 	}
 
 	async broadcastSignedDebit(rawTransaction: Hex): Promise<Hex> {

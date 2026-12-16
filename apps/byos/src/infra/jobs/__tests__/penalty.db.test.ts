@@ -5,13 +5,17 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { TestContext } from "../../../../test/setup.js";
 import { createTestDb } from "../../../../test/setup.js";
 import {
+	auditEvents,
 	bufferEntries,
 	debitOperations,
+	deliveryObservations,
 	proposals,
+	proposalsLog,
 	settlementAttempts,
 } from "../../../db/schema.js";
 import type { AuditEvent } from "../../../domain/audit.js";
 import type { DebitEscrow } from "../../../domain/penalty.js";
+import { insertAuditEvent } from "../../audit.js";
 import type { Candidate } from "../../candidate-store.js";
 import { recordSettlementNotification } from "../../settlement-attempts.js";
 import * as store from "../../storage.js";
@@ -81,12 +85,15 @@ function sampleCandidate(overrides?: Partial<Candidate>): Candidate {
 /**
  * Inserts a proposal and drives it to settleFailed with a unique settlement tx.
  */
-async function settleFailedProposal(): Promise<{ id: number; tx: Hex }> {
-	const candidate = sampleCandidate();
-	await store.insertAsSubmitted(ctx.db, candidate, ETHER.toString(), BASE_SOLUTION_PRICES);
+async function settleFailedProposal(
+	subSolver = SUB_SOLVER,
+	db = ctx.db,
+): Promise<{ id: number; tx: Hex }> {
+	const candidate = sampleCandidate({ subSolver });
+	await store.insertAsSubmitted(db, candidate, ETHER.toString(), BASE_SOLUTION_PRICES);
 	const tx: Hex = `0x${candidate.id.toString(16).padStart(64, "0")}`;
-	const submitted = (await store.get(ctx.db, candidate.id))!;
-	await store.applySettlementOutcome(ctx.db, submitted, { kind: "reverted", txHash: tx });
+	const submitted = (await store.get(db, candidate.id))!;
+	await store.applySettlementOutcome(db, submitted, { kind: "reverted", txHash: tx });
 	return { id: candidate.id, tx };
 }
 
@@ -505,6 +512,100 @@ describe("revert debits", () => {
 		expect(logLines.some((line) => line.includes("without settlement tx"))).toBe(true);
 	});
 
+	it("reuses a parked nonce after restart and does not reserve one on preparation failure", async () => {
+		const recovery = await createTestDb();
+		try {
+			const first = await settleFailedProposal(SUB_SOLVER, recovery.db);
+			const second = await settleFailedProposal(
+				"0x0000000000000000000000000000000000008888",
+				recovery.db,
+			);
+			const nonceContext = async () => ({ key: "1:recovery-test", pendingNonce: 7 });
+			const reservations: number[] = [];
+			const operator = collectionOperator(0n);
+			const prepareDebit = vi
+				.fn<NonNullable<DebitEscrow["prepareDebit"]>>()
+				.mockImplementation(async (_owner, _amount, reason) => {
+					if (reason === second.tx) throw new Error("RPC preparation unavailable");
+					return async (nonce) => {
+						reservations.push(nonce);
+						throw new Error("signer unavailable");
+					};
+				});
+			const worker = config({ ...operator, nonceContext, prepareDebit });
+			for (let i = 0; i < 10; i++) await runRevertDebits({ ...worker, db: recovery.db }, new Map());
+			const [batch] = await recovery.db
+				.select()
+				.from(debitOperations)
+				.where(eq(debitOperations.operatorKey, "1:recovery-test"));
+			expect(batch).toMatchObject({ status: "needs_reconciliation", operatorNonce: 7 });
+			expect(reservations).toEqual(Array(10).fill(7));
+			expect(await store.resumeDebitOperation(recovery.db, batch!.id)).toBe(true);
+			let shortfall = 0n;
+			const restarted = config({
+				...operator,
+				debitOutcome: async () => ({ status: "succeeded", collectedAmount: 0n, shortfall }),
+				nonceContext,
+				prepareDebit: async (_owner, amount) => async (nonce) => {
+					reservations.push(nonce);
+					shortfall = amount;
+					return { rawTransaction: `0x${"ac".repeat(96)}`, hash: PENALTY_TX };
+				},
+			});
+			await runRevertDebits(
+				{ ...restarted, db: recovery.db, workerId: "nonce-recovery-successor" },
+				new Map(),
+			);
+			expect(reservations.at(-1)).toBe(7);
+			expect((await store.getIncludingLog(recovery.db, first.id))?.penaltyTxHash).toBe(PENALTY_TX);
+			const [other] = await recovery.db
+				.select()
+				.from(debitOperations)
+				.where(eq(debitOperations.sourceId, `proposal:${second.id}`));
+			expect(other?.operatorNonce).toBeNull();
+		} finally {
+			await recovery.cleanup();
+		}
+	});
+
+	it("persists the legacy revert audit once across enqueue failure and repeat delivery", async () => {
+		const { id, tx } = await settleFailedProposal();
+		const operation = await store.createDebitOperation(ctx.db, {
+			sourceKind: "revert",
+			sourceId: `proposal:${id}`,
+			subSolver: SUB_SOLVER,
+			amount: C_L + 500n,
+			reason: tx,
+		});
+		await store.claimDebitOperation(ctx.db, operation.id, "old-worker", 60);
+		await store.persistSignedDebit(ctx.db, operation.id, "old-worker", "0xab", PENALTY_TX);
+		await store.recordDebitFailure(ctx.db, operation.id, "old-worker", "restart");
+		const operator: DebitEscrow = {
+			...collectionOperator(500n),
+			debitOutcome: async () => ({ status: "succeeded", collectedAmount: 500n, shortfall: C_L }),
+		};
+		const enqueue = vi
+			.fn<(event: AuditEvent) => Promise<void>>()
+			.mockRejectedValueOnce(new Error("Redis unavailable"))
+			.mockImplementation(async (event) => {
+				await insertAuditEvent(ctx.db, event);
+				await insertAuditEvent(ctx.db, event);
+			});
+		await runRevertDebits({ ...config(operator), enqueueFinancialAudit: enqueue }, new Map());
+		await runRevertDebits(
+			{ ...config(operator), workerId: "new-worker", enqueueFinancialAudit: enqueue },
+			new Map(),
+		);
+		expect(operator.signDebit).not.toHaveBeenCalled();
+		expect(operator.broadcastSignedDebit).not.toHaveBeenCalled();
+		const rows = await ctx.db
+			.select()
+			.from(auditEvents)
+			.where(eq(auditEvents.dedupKey, `debit-operation-${operation.id}`));
+		expect(rows).toHaveLength(1);
+		expect(enqueue).toHaveBeenCalledTimes(2);
+	});
+
 	it("retries a durable financial audit without signing a second collection", async () => {
 		const { tx } = await settleFailedProposal();
 		let signed = 0;
@@ -523,7 +624,7 @@ describe("revert debits", () => {
 			.mockRejectedValueOnce(new Error("Redis unavailable"))
 			.mockResolvedValue(undefined);
 		const worker = { ...config(operator), enqueueFinancialAudit: enqueue };
-		await expect(runRevertDebits(worker, new Map())).rejects.toThrow("Redis unavailable");
+		await runRevertDebits(worker, new Map());
 		await runRevertDebits(worker, new Map());
 		expect(signed).toBe(1);
 		expect(enqueue).toHaveBeenCalledTimes(2);
@@ -951,9 +1052,75 @@ describe("buffer debits", () => {
 			const operator = bufferOperator(new Map([[tx.toLowerCase(), delta]]));
 			await runBufferDebits(config(operator), new Map());
 
-			// Exact delivery has a zero entry and remains auditable.
-			const exists = await store.bufferEntryExistsForProposal(ctx.db, candidate.id);
-			expect(exists).toBe(true);
+			const [entry] = await ctx.db
+				.select()
+				.from(bufferEntries)
+				.where(eq(bufferEntries.proposalId, candidate.id));
+			if (delta === 1000n) expect(entry).toBeUndefined();
+			else expect(entry?.nativeTokenAmount).toBe((1000n - delta).toString());
+			expect(await store.pendingDeliveryObservations(ctx.db)).not.toContainEqual(
+				expect.objectContaining({ proposal: expect.objectContaining({ id: candidate.id }) }),
+			);
+		},
+	);
+
+	it.each(["abandoned", "cancelled"] as const)(
+		"observes late success after %s removed the live row",
+		async (kind) => {
+			const subSolver = "0x0000000000000000000000000000000000006060" as Address;
+			const candidate = sampleCandidate({ subSolver, minBuyAmount: 1000n, quoteBuyAmount: 1000n });
+			await store.insertAsSubmitted(ctx.db, candidate, ETHER.toString(), BASE_SOLUTION_PRICES);
+			const submitted = (await store.get(ctx.db, candidate.id))!;
+			await store.applySettlementOutcome(ctx.db, submitted, { kind });
+			expect(await store.get(ctx.db, candidate.id)).toBeNull();
+			const txHash = `0x${candidate.id.toString(16).padStart(64, "0")}` as Hex;
+			await store.applyLateLostCorrection(ctx.db, candidate.id, { kind: "succeeded", txHash });
+			const operator = bufferOperator(new Map([[txHash, 1050n]]));
+			const read = vi.spyOn(operator, "readExecutedDelta");
+			await runBufferDebits(config(operator), new Map());
+			await store.applyLateLostCorrection(ctx.db, candidate.id, { kind: "succeeded", txHash });
+			await runBufferDebits(config(operator), new Map());
+			expect(read.mock.calls.filter(([hash]) => hash === txHash)).toHaveLength(1);
+			const [entry] = await ctx.db
+				.select()
+				.from(bufferEntries)
+				.where(eq(bufferEntries.proposalId, candidate.id));
+			expect(entry?.nativeTokenAmount).toBe("-50");
+		},
+	);
+
+	it.each([1000n, 1050n])(
+		"retains delivery %s without an auction reference price",
+		async (delta) => {
+			const candidate = sampleCandidate({ minBuyAmount: 1000n, quoteBuyAmount: 1000n });
+			await store.insertAsSubmitted(ctx.db, candidate, "0", BASE_SOLUTION_PRICES);
+			const submitted = (await store.get(ctx.db, candidate.id))!;
+			const txHash = `0x${candidate.id.toString(16).padStart(64, "0")}` as Hex;
+			await store.applySettlementOutcome(ctx.db, submitted, { kind: "succeeded", txHash });
+			const operator = bufferOperator(new Map([[txHash, delta]]));
+			const read = vi.spyOn(operator, "readExecutedDelta");
+			await runBufferDebits(config(operator), new Map());
+			await runBufferDebits(config(operator), new Map());
+			const [observation] = await ctx.db
+				.select()
+				.from(deliveryObservations)
+				.where(eq(deliveryObservations.proposalId, candidate.id));
+			expect(observation).toMatchObject({ delta: delta.toString(), completed: delta === 1000n });
+			expect(await store.bufferEntryExistsForProposal(ctx.db, candidate.id)).toBe(false);
+			if (delta !== 1000n) {
+				await ctx.db
+					.update(proposalsLog)
+					.set({ buyTokenRefPrice: ETHER.toString() })
+					.where(eq(proposalsLog.id, candidate.id));
+				await runBufferDebits(config(operator), new Map());
+				await runBufferDebits(config(operator), new Map());
+				const [entry] = await ctx.db
+					.select()
+					.from(bufferEntries)
+					.where(eq(bufferEntries.proposalId, candidate.id));
+				expect(entry?.nativeTokenAmount).toBe("-50");
+			}
+			expect(read.mock.calls.filter(([hash]) => hash === txHash)).toHaveLength(1);
 		},
 	);
 
@@ -1033,6 +1200,27 @@ describe("buffer debits", () => {
 		expect(broadcasts).toBe(1);
 		// Suppress unused variable warning
 		void id;
+	});
+
+	it("retries a buffer audit after collection without another debit", async () => {
+		const subSolver = "0x0000000000000000000000000000000000007070" as Address;
+		const { tx } = await settledBufferProposal(ETHER, ETHER / 2n, ETHER.toString(), subSolver);
+		const calls: { subSolver: Address; amount: bigint }[] = [];
+		const operator = bufferOperator(new Map([[tx, ETHER / 2n]]), calls);
+		const enqueue = vi
+			.fn<(event: AuditEvent) => Promise<void>>()
+			.mockRejectedValueOnce(new Error("Redis unavailable"))
+			.mockResolvedValue(undefined);
+		await runBufferDebits({ ...config(operator), enqueueFinancialAudit: enqueue }, new Map());
+		await runBufferDebits(
+			{ ...config(operator), workerId: "new-worker", enqueueFinancialAudit: enqueue },
+			new Map(),
+		);
+		expect(calls).toEqual([{ subSolver, amount: ETHER / 2n }]);
+		expect(enqueue).toHaveBeenCalledTimes(2);
+		expect(enqueue.mock.calls[0]?.[0].idempotencyKey).toBe(
+			enqueue.mock.calls[1]?.[0].idempotencyKey,
+		);
 	});
 
 	it("recovers an in-flight buffer debit without rebuilding the charge", async () => {

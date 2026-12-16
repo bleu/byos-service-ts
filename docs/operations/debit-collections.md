@@ -70,3 +70,30 @@ The database pool requires at least three connections for independent durable wr
 while source and control locks are held. VALIDATION_CONCURRENCY enforces that minimum.
 Stop old workers before applying migration 0024. Historical shortfalls are not backfilled
 as new automatic pause incidents. No automatic freeze or unfreeze is introduced.
+
+## Pending batches and operator nonce recovery
+
+Apply the stack as one release with the old financial workers stopped. Migration
+0021 deduplicates delivery entries, keeping one per proposal and preferring a
+cleared row. Before running it, check whether any row it would remove belongs to
+a frozen debit. Migration 0025 checks exact membership and amounts for unfinished
+buffer debits, including on databases where 0021 already ran. If a batch fails
+the check, inspect the source IDs, entries and stored receipts before continuing.
+Preserve frozen liability and signed bytes until the operator reconciles the
+operation. Take a fresh backup before repairing the affected ledger.
+
+If the worker reports an unsigned debit nonce requiring recovery, use the operation
+ID and the reserved operator nonce in the log. Check the stored transaction fields,
+the operator address and chain, and both latest and pending transaction counts.
+After addressing the cause of the failure, run
+`pnpm --filter @byos/byos debit:resume <operation-id>` from a built release.
+The worker retains the reserved nonce and uses any previously persisted signature.
+If source evidence now conflicts, or the nonce has been consumed by a different
+transaction, reconcile with the operator before resuming. Keep the nonce
+reservation and counter intact during investigation.
+
+A delivery with a nonzero token gap and a missing auction reference price stays
+pending with its authenticated receipt delta. Restore the original auction's
+buy-token reference price in proposal history once that evidence is available.
+The worker then values the retained delta and records the ledger entry once.
+Exact delivery completes immediately and creates no ledger entry.

@@ -11,8 +11,10 @@ import {
 	settlementAttempts,
 	settlementNotifications,
 } from "../db/schema.js";
+import type { AuditEvent } from "../domain/audit.js";
 import { nonSettlementDebit } from "../domain/penalty.js";
 import type { Notification } from "./api/types.js";
+import { completeDebitOperation } from "./storage.js";
 
 export const RETRY_RECONCILIATION_REASON = "Debit operation exhausted retries or requires review";
 
@@ -289,6 +291,7 @@ export async function executeNonSettlementPenalty<T extends { operationId: numbe
 	db: Db,
 	id: number,
 	debit: () => Promise<{ hash: Hex; value: T } | null>,
+	audit?: (value: T) => AuditEvent,
 ): Promise<T | null> {
 	return db.transaction(async (tx) => {
 		const [attempt] = await tx
@@ -346,17 +349,15 @@ export async function executeNonSettlementPenalty<T extends { operationId: numbe
 					members.map((member) => member.proposalId),
 				),
 			);
-		const completed = await tx
-			.update(debitOperations)
-			.set({ status: "completed", leaseOwner: null, leaseExpiresAt: null, nextRetryAt: null })
-			.where(
-				and(
-					eq(debitOperations.id, landed.value.operationId),
-					eq(debitOperations.leaseOwner, landed.value.owner),
-				),
-			)
-			.returning({ id: debitOperations.id });
-		if (!completed.length) throw new Error("Debit operation lease changed before finalization");
+		if (
+			!(await completeDebitOperation(
+				tx,
+				landed.value.operationId,
+				landed.value.owner,
+				audit?.(landed.value),
+			))
+		)
+			throw new Error("Debit operation lease changed before finalization");
 		return landed.value;
 	});
 }

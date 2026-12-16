@@ -1,16 +1,18 @@
-import { eq } from "drizzle-orm";
+import { readFileSync } from "node:fs";
+
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDb, type TestContext } from "../../../test/setup.js";
-import { bufferEntries, proposals } from "../../db/schema.js";
+import { bufferEntries, debitOperations, proposals } from "../../db/schema.js";
 import * as store from "../storage.js";
 
 let ctx: TestContext;
 beforeAll(async () => {
 	ctx = await createTestDb();
 	await ctx.db.insert(proposals).values(
-		[1, 2, 3].map((id) => ({
+		[1, 2, 3, 4].map((id) => ({
 			id,
-			subSolver: "0x1111111111111111111111111111111111111111",
+			subSolver: id === 1 ? subSolver : isolated,
 			orderUid: `0x${id.toString(16).padStart(112, "0")}`,
 			orderUidHash: `0x${"33".repeat(32)}`,
 			sellAmount: "1",
@@ -31,10 +33,15 @@ afterAll(async () => {
 	await ctx.cleanup();
 });
 const subSolver = "0x1111111111111111111111111111111111111111" as const;
+const isolated = "0x2222222222222222222222222222222222222222" as const;
 const reason = `0x${"22".repeat(32)}` as const;
-function entry(proposalId: number, amount: bigint) {
+function entry(
+	proposalId: number,
+	amount: bigint,
+	owner = proposalId === 1 ? subSolver : isolated,
+) {
 	return {
-		subSolver,
+		subSolver: owner,
 		proposalId,
 		orderUid: `0x${"33".repeat(56)}`,
 		buyToken: subSolver,
@@ -54,20 +61,34 @@ describe("replica accounting", () => {
 		expect(rows).toHaveLength(1);
 	});
 	it("overlapping selectors reserve disjoint exact batches and preserve admission exposure", async () => {
-		await store.insertBufferEntry(ctx.db, entry(2, 20n));
+		await store.insertBufferEntry(ctx.db, entry(2, 15n));
+		await store.insertBufferEntry(ctx.db, entry(3, 20n));
 		const batches = await Promise.all(
-			Array.from({ length: 4 }, () => store.reserveBufferBatch(ctx.db, subSolver, 10n)),
+			Array.from({ length: 4 }, () => store.reserveBufferBatch(ctx.db, isolated, 10n)),
 		);
 		const reserved = batches.filter((batch) => batch !== null);
 		expect(reserved).toHaveLength(1);
 		expect(reserved[0]?.amount).toBe(35n);
-		expect(await store.outstandingBufferBalance(ctx.db, subSolver)).toBe(0n);
-		expect((await store.fetchInflightDataBySubSolver(ctx.db, subSolver)).bufferBalance).toBe(35n);
-		await store.insertBufferEntry(ctx.db, entry(3, 25n));
-		const next = await store.reserveBufferBatch(ctx.db, subSolver, 10n);
-		expect(next?.amount).toBe(25n);
-		expect(next?.sourceId).not.toBe(reserved[0]?.sourceId);
+		expect(await store.outstandingBufferBalance(ctx.db, isolated)).toBe(0n);
+		await store.insertBufferEntry(ctx.db, entry(4, -200n));
+		expect(await store.outstandingBufferBalance(ctx.db, isolated)).toBe(-200n);
+		expect((await store.fetchInflightDataBySubSolver(ctx.db, isolated)).bufferBalance).toBe(35n);
 	});
+	it.each(["buffer", "penalty-batch"])(
+		"deduplicates large %s source keys without losing membership",
+		async (sourceKind) => {
+			const ids = Array.from({ length: 2000 }, (_, i) => 10_000 + i).join(",");
+			const sourceId =
+				sourceKind === "buffer" ? `subsolver:${subSolver}:entries:${ids}` : `entries:${ids}`;
+			const input = { sourceKind, sourceId, subSolver, amount: 2000n, reason };
+			const [first, retry] = await Promise.all([
+				store.createDebitOperation(ctx.db, input),
+				store.createDebitOperation(ctx.db, input),
+			]);
+			expect(retry.id).toBe(first.id);
+			expect(retry.sourceId).toBe(sourceId);
+		},
+	);
 	it("different operations reserve different nonces despite the same RPC pending nonce", async () => {
 		const ops = await Promise.all(
 			[1, 2].map((id) =>
@@ -107,3 +128,42 @@ describe("replica accounting", () => {
 		).rejects.toThrow("identity changed");
 	});
 });
+
+it.each([null, "0xab"])(
+	"rejects unfinished debit membership after earlier cleanup (bytes: %s)",
+	async (bytes) => {
+		const [stored] = await ctx.db
+			.insert(debitOperations)
+			.values({
+				sourceKind: "buffer",
+				sourceId: `subsolver:${subSolver}:entries:2147483647,2147483646`,
+				subSolver,
+				amount: "300",
+				reason,
+				rawTransaction: bytes,
+				status: bytes ? "broadcasting" : "pending",
+			})
+			.returning();
+		const migration = readFileSync(
+			new URL("../../../drizzle/0025_financial_review.sql", import.meta.url),
+			"utf8",
+		);
+		const guard = migration.split("--> statement-breakpoint").at(-1)!;
+		try {
+			await expect(ctx.db.execute(sql.raw(guard))).rejects.toThrow(
+				"Unfinished buffer debit membership or amount requires manual reconciliation",
+			);
+			const [operation] = await ctx.db
+				.select()
+				.from(debitOperations)
+				.where(eq(debitOperations.id, stored!.id));
+			expect(operation).toMatchObject({
+				amount: "300",
+				rawTransaction: bytes,
+				status: stored!.status,
+			});
+		} finally {
+			await ctx.db.delete(debitOperations).where(eq(debitOperations.id, stored!.id));
+		}
+	},
+);

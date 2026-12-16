@@ -22,6 +22,7 @@ import {
 import { getAuctionState } from "../auction-state.js";
 import type { Candidate } from "../candidate-store.js";
 import { CandidateStore } from "../candidate-store.js";
+import { pendingPenaltyBalance } from "../penalty-ledger.js";
 import * as store from "../storage.js";
 import { logValidationUnavailable } from "../validation-log.js";
 import {
@@ -567,6 +568,7 @@ export function createPublicRoutes(config: RoutesConfig) {
 			outstandingBalance: outstandingBalance.toString(),
 			threshold: (config.cL / 5n).toString(),
 			slippage: await store.slippageTotals(config.db, reader),
+			pendingPenaltyBalance: (await pendingPenaltyBalance(config.db, reader)).toString(),
 			entries: entries.map((e) => ({
 				proposalId: e.proposalId,
 				orderUid: e.orderUid,
