@@ -40,5 +40,8 @@ This separates uniqueness across operations from the lease that owns one operati
 
 Replicas must share Postgres, Redis, chain, Escrow and operator identity. Independent
 databases controlling the same Escrow/operator are unsupported. Stop old workers
-before migration 0021; do not mix binaries without nonce coordination. Reconcile any
-duplicate delivery rows before applying the migration; it refuses ambiguous history.
+before migration 0021; do not mix binaries without nonce coordination. The migration
+removes duplicate delivery rows left by the earlier insert race, keeping one row per
+proposal and preferring a cleared one. This is acceptable only because every live
+sub-solver is internal, so a past double charge moves no external funds. Once external
+sub-solvers are live, duplicates must be reconciled (and refunded) instead of deleted.
