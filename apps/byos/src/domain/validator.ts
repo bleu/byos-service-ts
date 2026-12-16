@@ -59,10 +59,15 @@ export interface ValidateProposal {
 	/** Pre-warms the escrow balance cache for the given addresses. Best-effort.
 	 * Optional: implementations that have no balance cache may omit it. */
 	prefetchBalances?(addresses: Address[]): Promise<void>;
+	/** Read only a balance cached for this shared collection revision. */
+	cachedBalance?(address: Address, revision: string): bigint | null;
 }
 
 /** Stub validator that accepts everything. Used for local dev and tests. */
 export const acceptAll: ValidateProposal = {
+	cachedBalance() {
+		return 10n ** 30n;
+	},
 	async validate(proposal): Promise<Verdict> {
 		return {
 			kind: "accept",

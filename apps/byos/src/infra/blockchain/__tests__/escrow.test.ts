@@ -167,3 +167,24 @@ describe("shared authoritative balance snapshot", () => {
 		expect(calls).toBe(2);
 	});
 });
+
+it("does not expose a prefetched balance under a revision recorded during RPC", async () => {
+	let revision = "0";
+	const address = submittedProposal().subSolver;
+	const client = {
+		multicall: async () => {
+			revision = "1";
+			return [{ status: "success", result: MIN_COLLATERAL }];
+		},
+	} as unknown as PublicClient;
+	const validator = new EscrowValidator(
+		client,
+		address,
+		MIN_COLLATERAL,
+		undefined,
+		async () => revision,
+	);
+	await validator.prefetchBalances([address]);
+	expect(validator.cachedBalance(address, "0")).toBe(MIN_COLLATERAL);
+	expect(validator.cachedBalance(address, "1")).toBeNull();
+});

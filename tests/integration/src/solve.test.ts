@@ -123,6 +123,7 @@ describe("/solve", () => {
 		};
 		const isolated = await createTestApp({
 			validator: {
+				cachedBalance: acceptAll.cachedBalance,
 				async validate(proposal) {
 					const verdict = await acceptAll.validate(proposal);
 					if (verdict?.kind !== "accept" || !verdict.simulation)
@@ -312,6 +313,7 @@ describe("same-sub-solver alternatives", () => {
 		const validated: bigint[] = [];
 		const local = await createTestApp({
 			validator: {
+				cachedBalance: acceptAll.cachedBalance,
 				validate: async (proposal) => {
 					validated.push(proposal.nonce);
 					if (proposal.nonce === 7002n)
@@ -432,6 +434,7 @@ describe("same-sub-solver alternatives", () => {
 		});
 		const local = await createTestApp({
 			validator: {
+				cachedBalance: acceptAll.cachedBalance,
 				validate: async (proposal) => {
 					if (proposal.nonce === 7200n) {
 						entered();

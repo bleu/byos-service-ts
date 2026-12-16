@@ -31,7 +31,7 @@ import { simulationOrder } from "./simulation-order.js";
 
 /**
  * Per-subsolver in-flight data needed for Gate 2 cumulative exposure check.
- * Returns only `submitted` proposals already sent to the driver (in DB).
+ * Includes submitted bids and reverted bids awaiting penalty pricing.
  * The candidate being validated is not yet in the DB; its exposure is added
  * by the validator itself after fetching this data.
  * `bufferBalance` is the sum of uncleared buffer_entries.nativeTokenAmount for
@@ -685,7 +685,7 @@ export class SimulationValidator implements ValidateProposal {
 			const inflightData = inflightResult.value;
 			const escrowBalance = balanceResult.value;
 
-			// Sum exposure of all already-submitted proposals for this sub-solver.
+			// Sum reserved bid exposure for this sub-solver.
 			// The current candidate is not yet in the DB, so it is not included here.
 			let siblingExposure = 0n;
 			for (const p of inflightData.proposals) {
@@ -768,6 +768,10 @@ export class ProposalValidator implements ValidateProposal {
 	/** Prefetch escrow balances for all known sub-solvers via multicall. */
 	async prefetchBalances(addresses: Address[]): Promise<void> {
 		await this.escrow.prefetchBalances(addresses);
+	}
+
+	cachedBalance(address: Address, revision: string): bigint | null {
+		return this.escrow.cachedBalance(address, revision);
 	}
 
 	async validate(proposal: Proposal): Promise<Verdict | null> {

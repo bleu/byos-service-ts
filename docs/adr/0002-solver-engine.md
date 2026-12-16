@@ -49,7 +49,7 @@ A bigger cut lowers the score, which lowers CIP-85 consistency rewards; those co
 
 ### Validation split: ingestion vs `/solve`
 
-Heavy validation runs in the **background validation loop**, not on the `POST /proposals` request — ingestion verifies the signature and stores the proposal as `submitted` (ADR-0001's async-ingestion revision, ADR-0013). Cheap validation runs at **`/solve` time** (local computation, no RPC): expiry, order liveness, amount matching, scoring + best-per-order selection.
+Heavy validation runs in the **background validation loop**, not on the `POST /proposals` request — ingestion verifies the signature and stores the proposal as `submitted` (ADR-0001's async-ingestion revision, ADR-0013). Cheap validation runs at **`/solve` time** (local computation, no RPC): expiry, order liveness, amount matching, scoring, and best-per-order selection within the sub-solver’s available collateral.
 
 EBBO baseline is **not** re-checked at `/solve` time — the ingestion-time check is the primary gatekeeping layer, and re-running it adds latency for marginal safety.
 
@@ -59,7 +59,12 @@ EBBO baseline is **not** re-checked at `/solve` time — the ingestion-time chec
 
 ### `/solve` latency: non-issue by design
 
-The path is: receive auction, indexed DB read (~1ms), pre-filter (microseconds), encode two interactions (sub-millisecond), solutions insert, return. No simulation and no RPC calls on the hot path.
+Selection uses the escrow balance already cached by validation or auction prefetch.
+It takes a transaction-scoped advisory lock per sub-solver to check cumulative
+exposure and insert the selected proposal together. A missing balance or an
+over-budget candidate allows the next ranked candidate to compete for the same
+order. A database error skips that order. The lock wait is bounded so contention
+cannot hold selection indefinitely. Selection performs no simulation or RPC.
 
 ## Open questions (not settled, flagged for discussion)
 
