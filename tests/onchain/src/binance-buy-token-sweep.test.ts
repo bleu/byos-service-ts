@@ -88,7 +88,12 @@ describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1")("Binance Trampoline buy-t
 	}, 30_000);
 	afterAll(() => chain?.cleanup());
 
-	async function execute(output: bigint, floor: bigint) {
+	async function execute(
+		output: bigint,
+		floor: bigint,
+		gasLimit = 1_000_000n,
+		expectedError?: string,
+	) {
 		const interactions = [
 			...(output > 0n ? [{ target: WETH, value: output, callData: "0xd0e30db0" as Hex }] : []),
 			encodeBuyTokenSweep(WETH, trampoline),
@@ -100,7 +105,7 @@ describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1")("Binance Trampoline buy-t
 			sellAmount: 0n,
 			minBuyAmount: floor,
 			quoteBuyAmount: floor,
-			gasLimit: 1_000_000n,
+			gasLimit,
 			validUntil: 0xffffffffn,
 			nonce,
 		};
@@ -116,14 +121,21 @@ describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1")("Binance Trampoline buy-t
 			chain: foundry,
 			transport: http(chain.rpcUrl),
 		});
+		const execution = {
+			address: trampoline,
+			abi: TrampolineAbi,
+			functionName: "execute",
+			args: [proposal, interactions, signature],
+		} as const;
+		if (expectedError) {
+			await expect(
+				client.simulateContract({ ...execution, account: GPV2_SETTLEMENT }),
+			).rejects.toThrow(expectedError);
+		}
 		const hash = await settlement.sendTransaction({
 			to: trampoline,
 			gas: 1_000_000n,
-			data: encodeFunctionData({
-				abi: TrampolineAbi,
-				functionName: "execute",
-				args: [proposal, interactions, signature],
-			}),
+			data: encodeFunctionData(execution),
 		});
 		return client.waitForTransactionReceipt({ hash });
 	}
@@ -174,23 +186,34 @@ describe.skipIf(process.env.RUN_ONCHAIN_TESTS !== "1")("Binance Trampoline buy-t
 		).rejects.toThrow("Trampoline_OnlySelf");
 	});
 
-	it("rolls back output, sweep and nonce consumption when the floor fails", async () => {
-		await mine(await wallet(5).sendTransaction({ to: trampoline, value: 20n }));
-		const before = await balance(GPV2_SETTLEMENT);
-		const nativeBefore = await client.getBalance({ address: trampoline });
-		const receipt = await execute(20n, 21n);
-		expect(receipt.status).toBe("reverted");
-		expect(receipt.logs).toEqual([]);
-		expect(await balance(GPV2_SETTLEMENT)).toBe(before);
-		expect(await balance(trampoline)).toBe(0n);
-		expect(await client.getBalance({ address: trampoline })).toBe(nativeBefore);
-		expect(
-			await client.readContract({
-				address: trampoline,
-				abi: TrampolineAbi,
-				functionName: "noncesUsed",
-				args: [nonce],
-			}),
-		).toBe(false);
-	});
+	it.each([
+		{ constraint: "buy floor", floor: 21n, gasLimit: 1_000_000n, expectedError: undefined },
+		{
+			constraint: "signed gas budget",
+			floor: 20n,
+			gasLimit: 1n,
+			expectedError: "Trampoline_GasLimitExceeded",
+		},
+	])(
+		"rolls back output, sweep and nonce when the $constraint fails",
+		async ({ floor, gasLimit, expectedError }) => {
+			await mine(await wallet(5).sendTransaction({ to: trampoline, value: 20n }));
+			const before = await balance(GPV2_SETTLEMENT);
+			const nativeBefore = await client.getBalance({ address: trampoline });
+			const receipt = await execute(20n, floor, gasLimit, expectedError);
+			expect(receipt.status).toBe("reverted");
+			expect(receipt.logs).toEqual([]);
+			expect(await balance(GPV2_SETTLEMENT)).toBe(before);
+			expect(await balance(trampoline)).toBe(0n);
+			expect(await client.getBalance({ address: trampoline })).toBe(nativeBefore);
+			expect(
+				await client.readContract({
+					address: trampoline,
+					abi: TrampolineAbi,
+					functionName: "noncesUsed",
+					args: [nonce],
+				}),
+			).toBe(false);
+		},
+	);
 });

@@ -1,4 +1,9 @@
-import { eq } from "drizzle-orm";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { eq, sql } from "drizzle-orm";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
 import pino from "pino";
 import type { Address, Hex } from "viem";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -1365,4 +1370,113 @@ describe("pending penalty debit after loss", () => {
 			await isolated.cleanup();
 		}
 	});
+});
+
+it("upgrades a populated pre-financial database and recovers its signed buffer debit once", async () => {
+	const migrations = new URL("../../../../drizzle/", import.meta.url);
+	const preCutover = await mkdtemp(join(tmpdir(), "byos-pre-financial-"));
+	try {
+		const journal = JSON.parse(
+			await readFile(new URL("meta/_journal.json", migrations), "utf8"),
+		) as {
+			entries: { idx: number; tag: string }[];
+		};
+		journal.entries = journal.entries.filter(({ idx }) => idx <= 17);
+		await mkdir(join(preCutover, "meta"));
+		await writeFile(join(preCutover, "meta/_journal.json"), JSON.stringify(journal));
+		await Promise.all(
+			journal.entries.map(({ tag }) =>
+				copyFile(new URL(`${tag}.sql`, migrations), join(preCutover, `${tag}.sql`)),
+			),
+		);
+		const legacy = await createTestDb(preCutover);
+		try {
+			// Seed using the pre-0018 schema, which has neither signed gas nor collection columns.
+			for (const id of [1, 2, 3]) {
+				await legacy.db.execute(sql`
+					INSERT INTO proposals (
+						id, sub_solver, order_uid, order_uid_hash, sell_amount, min_buy_amount,
+						quote_buy_amount, sell_token, buy_token, interactions, interactions_hash,
+						valid_until, nonce, signature, status, settlement_tx_hash
+					) VALUES (
+						${id}, ${SUB_SOLVER}, ${`0x${String(id).repeat(112)}`}, ${PENALTY_TX},
+						'100', '100', '100', ${SELL_TOKEN}, ${BUY_TOKEN}, '[]', ${PENALTY_TX},
+						'9999999999', ${String(id)}, '0xab', 'settled', ${PENALTY_TX}
+					)
+				`);
+			}
+			await legacy.db.execute(sql`
+				INSERT INTO buffer_entries
+					(id, sub_solver, proposal_id, order_uid, buy_token, delta, gap, native_token_amount, cleared)
+				VALUES (11, ${SUB_SOLVER}, 1, 'uid-1', ${BUY_TOKEN}, '90', '10', '10', false),
+				       (12, ${SUB_SOLVER}, 1, 'uid-1', ${BUY_TOKEN}, '90', '10', '10', true),
+				       (13, ${SUB_SOLVER}, 2, 'uid-2', ${BUY_TOKEN}, '80', '20', '20', false)
+			`);
+			const sourceId = `subsolver:${SUB_SOLVER}:entries:13`;
+			await legacy.db.execute(sql`
+				INSERT INTO debit_operations
+					(source_kind, source_id, sub_solver, amount, reason, status, raw_transaction, transaction_hash)
+				VALUES ('buffer', ${sourceId}, ${SUB_SOLVER}, '20', ${PENALTY_TX}, 'broadcasting', '0xab', ${PENALTY_TX})
+			`);
+
+			const upgrade = () => migrate(legacy.db, { migrationsFolder: fileURLToPath(migrations) });
+			await legacy.db.execute(
+				sql`UPDATE buffer_entries SET native_token_amount = '19' WHERE id = 13`,
+			);
+			await expect(upgrade()).rejects.toThrow("Unfinished buffer debit membership or amount");
+			// A failed upgrade rolls back 0021's deduplication and leaves the historical data intact.
+			expect(await legacy.db.execute(sql`SELECT id FROM buffer_entries ORDER BY id`)).toEqual([
+				{ id: "11" },
+				{ id: "12" },
+				{ id: "13" },
+			]);
+			await legacy.db.execute(
+				sql`UPDATE buffer_entries SET native_token_amount = '20' WHERE id = 13`,
+			);
+			await upgrade();
+			expect((await legacy.db.select().from(bufferEntries)).map(({ id }) => id).sort()).toEqual([
+				12, 13,
+			]);
+			expect(await legacy.db.select().from(deliveryObservations)).toMatchObject([
+				{ proposalId: 3 },
+			]);
+			const [migrated] = await legacy.db.select().from(debitOperations);
+			expect(migrated).toMatchObject({
+				sourceId,
+				rawTransaction: "0xab",
+				transactionHash: PENALTY_TX,
+				collectedAmount: null,
+			});
+			let landed = false;
+			const signDebit = vi.fn(async () => ({ rawTransaction: "0xcd" as Hex, hash: PENALTY_TX }));
+			const broadcastSignedDebit = vi.fn(async () => {
+				landed = true;
+				return PENALTY_TX;
+			});
+			const readExecutedDelta = vi.fn(async () => 100n);
+			const worker = {
+				...config({
+					settlementCost: async () => 0n,
+					readExecutedDelta,
+					signDebit,
+					broadcastSignedDebit,
+					debitOutcome: async () =>
+						landed ? { status: "succeeded" as const, collectedAmount: 20n, shortfall: 0n } : null,
+				}),
+				db: legacy.db,
+			};
+			await runBufferDebits(worker, new Map());
+			await runBufferDebits(worker, new Map());
+			expect(signDebit).not.toHaveBeenCalled();
+			expect(broadcastSignedDebit).toHaveBeenCalledExactlyOnceWith("0xab");
+			expect(readExecutedDelta).toHaveBeenCalledTimes(1);
+			expect(await legacy.db.select().from(debitOperations)).toMatchObject([
+				{ sourceId, status: "completed", collectedAmount: "20" },
+			]);
+		} finally {
+			await legacy.cleanup();
+		}
+	} finally {
+		await rm(preCutover, { recursive: true, force: true });
+	}
 });

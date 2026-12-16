@@ -48,7 +48,9 @@ export interface TestContext {
 }
 
 /** Creates a unique test database, runs migrations, and returns a Drizzle instance. */
-export async function createTestDb(): Promise<TestContext> {
+export async function createTestDb(
+	migrationsFolder = resolve(import.meta.dirname, "../drizzle"),
+): Promise<TestContext> {
 	await sweepStaleTestDbs();
 
 	const pid = process.pid;
@@ -68,7 +70,6 @@ export async function createTestDb(): Promise<TestContext> {
 	const { db, client } = createDb(url);
 
 	// Run migrations
-	const migrationsFolder = resolve(import.meta.dirname, "../drizzle");
 	await migrate(db, { migrationsFolder });
 
 	const cleanup = async () => {

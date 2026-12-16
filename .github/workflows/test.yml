@@ -50,6 +50,15 @@ jobs:
       - run: pnpm test:db
       - run: pnpm test:redis
       - run: pnpm test:integration
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.4.4
+      - name: Load the pinned Anvil fixture
+        run: git submodule update --init --depth 1 offline-mode
+      - run: pnpm test:onchain
+        env:
+          RUN_ONCHAIN_TESTS: "1"
+          ANVIL_STATE_PATH: ${{ github.workspace }}/offline-mode/state/anvil-state.json
 
   deployment:
     name: deployment (${{ matrix.compose }})
