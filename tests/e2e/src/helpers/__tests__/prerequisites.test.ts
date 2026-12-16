@@ -3,6 +3,11 @@ import { CONTRACTS } from "../config.js";
 import { E2E_FIXTURES } from "../fixtures.js";
 import { assertE2ePrerequisites, seedE2ePrerequisites } from "../prerequisites.js";
 
+vi.hoisted(() => {
+	vi.stubEnv("ESCROW_ADDRESS", `0x${"11".repeat(20)}`);
+	vi.stubEnv("TRAMPOLINE_FACTORY", `0x${"22".repeat(20)}`);
+});
+
 const mocks = vi.hoisted(() => ({
 	readContract: vi.fn(),
 	getCode: vi.fn(),
