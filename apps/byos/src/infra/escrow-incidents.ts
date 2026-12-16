@@ -1,4 +1,4 @@
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { Logger } from "pino";
 import type { Hex } from "viem";
 import type { Db } from "../db/index.js";
@@ -48,6 +48,21 @@ export async function recordRevertedDebit(
 	await runEscrowIncidents(config);
 }
 
+const PAUSE_RETRY_DELAY_SECONDS = 12;
+const PAUSE_REVERTED = "Pause transaction reverted; manual reconciliation required";
+
+const pauseRequired = and(
+	eq(escrowIncidents.kind, "collection_shortfall"),
+	eq(escrowIncidents.status, "pause_required"),
+);
+
+function markPauseIncidents(db: Pick<Db, "update">, pauseId: number, status: string) {
+	return db
+		.update(escrowIncidents)
+		.set({ status, updatedAt: sql`now()` })
+		.where(and(pauseRequired, eq(escrowIncidents.pauseOperationId, pauseId)));
+}
+
 async function recoverPause(config: EscrowIncidentConfig) {
 	const { db, operator, workerId } = config;
 	const paused = operator.paused?.bind(operator);
@@ -61,63 +76,88 @@ async function recoverPause(config: EscrowIncidentConfig) {
 			sql`SELECT pg_try_advisory_xact_lock(7346221) AS acquired`,
 		);
 		if (!lock[0]?.acquired) return;
-		const pending = await db
-			.select()
-			.from(escrowIncidents)
+		// A legacy worker could complete a pause and crash before updating its incidents.
+		// Recheck current Escrow state before confirming any such stranded incidents.
+		await db
+			.update(escrowIncidents)
+			.set({ pauseOperationId: null })
 			.where(
 				and(
-					eq(escrowIncidents.kind, "collection_shortfall"),
-					eq(escrowIncidents.status, "pause_required"),
+					pauseRequired,
+					sql`EXISTS (
+						SELECT 1 FROM ${debitOperations}
+						WHERE ${debitOperations.id} = ${escrowIncidents.pauseOperationId}
+						AND ${debitOperations.status} = 'completed'
+					)`,
 				),
-			)
-			.orderBy(escrowIncidents.id);
-		const first = pending[0];
-		if (!first) return;
-		const existing = await db
+			);
+
+		await db
+			.update(escrowIncidents)
+			.set({ status: "pause_needs_reconciliation", updatedAt: sql`now()` })
+			.where(
+				and(
+					pauseRequired,
+					sql`EXISTS (
+						SELECT 1 FROM ${debitOperations}
+						WHERE ${debitOperations.id} = ${escrowIncidents.pauseOperationId}
+						AND ${debitOperations.status} = 'needs_reconciliation'
+						AND ${debitOperations.lastError} = ${PAUSE_REVERTED}
+					)`,
+				),
+			);
+
+		const [existing] = await db
 			.select()
 			.from(debitOperations)
 			.where(
 				and(
 					eq(debitOperations.sourceKind, "escrow-pause"),
-					ne(debitOperations.status, "completed"),
+					inArray(debitOperations.status, ["pending", "broadcasting", "needs_reconciliation"]),
+					sql`${debitOperations.lastError} IS DISTINCT FROM ${PAUSE_REVERTED}`,
 				),
 			)
-			.orderBy(debitOperations.id);
-		let action = existing[0] ? store.rowToDebitOperation(existing[0]) : undefined;
-		// Do not abandon a reserved nonce or signed bytes just because another action
-		// paused first. Such operations still need receipt/nonce reconciliation.
-		if (!action && (await paused())) {
-			for (const incident of pending)
+			.orderBy(debitOperations.id)
+			.limit(1);
+		if (existing?.status === "needs_reconciliation") {
+			await markPauseIncidents(db, existing.id, "pause_needs_reconciliation");
+			return;
+		}
+
+		let pauseId = existing?.id;
+		if (pauseId === undefined) {
+			const pending = await db
+				.select({ id: escrowIncidents.id, subSolver: escrowIncidents.subSolver })
+				.from(escrowIncidents)
+				.where(and(pauseRequired, isNull(escrowIncidents.pauseOperationId)))
+				.orderBy(escrowIncidents.id);
+			const first = pending[0];
+			if (!first) return;
+			const members = inArray(
+				escrowIncidents.id,
+				pending.map((incident) => incident.id),
+			);
+			if (await paused()) {
 				await db
 					.update(escrowIncidents)
 					.set({ status: "pause_confirmed", updatedAt: sql`now()` })
-					.where(eq(escrowIncidents.id, incident.id));
-			return;
+					.where(members);
+				return;
+			}
+			pauseId = await db.transaction(async (tx) => {
+				const action = await store.createDebitOperation(tx, {
+					sourceKind: "escrow-pause",
+					sourceId: `pause:incident:${first.id}`,
+					subSolver: first.subSolver as `0x${string}`,
+					amount: 0n,
+					reason: `0x${"00".repeat(32)}`,
+				});
+				await tx.update(escrowIncidents).set({ pauseOperationId: action.id }).where(members);
+				return action.id;
+			});
 		}
-		action ??= await store.createDebitOperation(db, {
-			sourceKind: "escrow-pause",
-			sourceId: `incident:${first.id}`,
-			subSolver: first.subSolver as `0x${string}`,
-			amount: 0n,
-			reason: `0x${"00".repeat(32)}`,
-		});
-		for (const incident of pending)
-			await db
-				.update(escrowIncidents)
-				.set({ pauseOperationId: action.id })
-				.where(eq(escrowIncidents.id, incident.id));
-		const mark = async (status: string) => {
-			for (const incident of pending)
-				await db
-					.update(escrowIncidents)
-					.set({ status, updatedAt: sql`now()` })
-					.where(eq(escrowIncidents.id, incident.id));
-		};
-		if (action.status === "needs_reconciliation") {
-			await mark("pause_needs_reconciliation");
-			return;
-		}
-		const claimed = await store.claimDebitOperation(db, action.id, workerId, 60);
+
+		const claimed = await store.claimDebitOperation(db, pauseId, workerId, 60);
 		if (!claimed) return;
 		try {
 			let raw = claimed.rawTransaction;
@@ -127,7 +167,7 @@ async function recoverPause(config: EscrowIncidentConfig) {
 				const nonce = context
 					? await store.reserveOperatorNonce(
 							db,
-							action.id,
+							pauseId,
 							workerId,
 							context.key,
 							context.pendingNonce,
@@ -138,7 +178,7 @@ async function recoverPause(config: EscrowIncidentConfig) {
 				if (
 					!(await store.persistSignedDebit(
 						db,
-						action.id,
+						pauseId,
 						workerId,
 						signed.rawTransaction,
 						signed.hash,
@@ -155,32 +195,42 @@ async function recoverPause(config: EscrowIncidentConfig) {
 					throw new Error("Unexpected pause broadcast hash");
 				outcome = await transactionOutcome(hash);
 			}
-			if (outcome === "succeeded") {
-				if (!(await store.completeDebitOperation(db, action.id, workerId)))
-					throw new Error("Pause lease changed before completion");
-				await mark("pause_confirmed");
-			} else if (outcome === "reverted") {
-				await db
+			if (outcome === null) throw new Error("Pause outcome is not yet known");
+			await db.transaction(async (tx) => {
+				if (outcome === "succeeded") {
+					if (!(await store.completeDebitOperation(tx, pauseId, workerId)))
+						throw new Error("Pause lease changed before completion");
+					await markPauseIncidents(tx, pauseId, "pause_confirmed");
+					return;
+				}
+				const [reverted] = await tx
 					.update(debitOperations)
 					.set({
 						status: "needs_reconciliation",
 						leaseOwner: null,
 						leaseExpiresAt: null,
-						lastError: "Pause transaction reverted; manual reconciliation required",
+						nextRetryAt: null,
+						lastError: PAUSE_REVERTED,
+						updatedAt: sql`now()`,
 					})
-					.where(and(eq(debitOperations.id, action.id), eq(debitOperations.leaseOwner, workerId)));
-				await mark("pause_needs_reconciliation");
-			} else throw new Error("Pause outcome is not yet known");
+					.where(and(eq(debitOperations.id, pauseId), eq(debitOperations.leaseOwner, workerId)))
+					.returning({ id: debitOperations.id });
+				if (!reverted) throw new Error("Pause lease changed before recording revert");
+				await markPauseIncidents(tx, pauseId, "pause_needs_reconciliation");
+			});
 		} catch (error) {
-			await store.recordDebitFailure(
-				db,
-				action.id,
-				workerId,
-				error instanceof Error ? error.message : String(error),
-			);
-			if ((await store.debitOperationStatus(db, action.id)) === "needs_reconciliation")
-				await mark("pause_needs_reconciliation");
-			config.logger.error({ err: error, operationId: action.id }, "escrow pause requires recovery");
+			await db.transaction(async (tx) => {
+				const status = await store.recordDebitFailure(
+					tx,
+					pauseId,
+					workerId,
+					error instanceof Error ? error.message : String(error),
+					PAUSE_RETRY_DELAY_SECONDS,
+				);
+				if (status === "needs_reconciliation")
+					await markPauseIncidents(tx, pauseId, "pause_needs_reconciliation");
+			});
+			config.logger.error({ err: error, operationId: pauseId }, "escrow pause requires recovery");
 		}
 	});
 }
@@ -192,7 +242,20 @@ export async function runEscrowIncidents(config: EscrowIncidentConfig) {
 	} catch (error) {
 		config.logger.error({ err: error }, "escrow pause response deferred");
 	}
-	const incidents = await config.db.select().from(escrowIncidents).orderBy(escrowIncidents.id);
+	const evidencePending = sql`${escrowIncidents.details} @> '{"evidencePending": true}'::jsonb`;
+	const needsEvidence = config.operator.transactionEvidence
+		? and(eq(escrowIncidents.kind, "debit_reverted"), evidencePending)
+		: undefined;
+	const needsNotification = config.notifyIncident
+		? sql`${escrowIncidents.notificationKey} <> ${escrowIncidents.status} ||
+			CASE WHEN ${evidencePending} THEN '-pending' ELSE '-ready' END`
+		: undefined;
+	if (!needsEvidence && !needsNotification) return;
+	const incidents = await config.db
+		.select()
+		.from(escrowIncidents)
+		.where(or(needsEvidence, needsNotification))
+		.orderBy(escrowIncidents.id);
 	for (const incident of incidents) {
 		let details = incident.details as Record<string, unknown>;
 		if (
