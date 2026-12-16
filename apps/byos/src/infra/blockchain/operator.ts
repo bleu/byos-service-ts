@@ -116,6 +116,12 @@ export class EscrowOperator {
 			data,
 			...(nonce === undefined ? {} : { nonce }),
 		});
+		// The accumulator can be swept between estimation and inclusion. Empty-to-
+		// nonempty storage writes and a newly funded balance need extra execution gas.
+		// This is a transaction limit, not an extra charge: only used gas is paid.
+		if (request.gas === undefined) throw new Error("Escrow operator gas estimate missing");
+		const paddedGas = request.gas + 50_000n;
+		request.gas = paddedGas < 150_000n ? 150_000n : paddedGas;
 		const { account: _requestAccount, chain: _requestChain, ...transaction } = request;
 		const rawTransaction = await account.signTransaction(
 			transaction as Parameters<typeof account.signTransaction>[0],

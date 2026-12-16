@@ -19,7 +19,7 @@ The selection pipeline, scoring formula, settlement crafting, solution shape, an
 
 ### Why `surplus - gas` and no fee term
 
-CoW's score is surplus plus protocol fees; gas reaches it only because the solver declares gas as its own fee, lowering surplus. The protocol fee cancels out of ranking. Once BYOS's cut equals the gas cost, `surplus - gas` is the score the autopilot will compute for the bid. The scoring formula uses `quoteBuyAmount` from the proposal to compute surplus and clearing prices.
+CoW's score is surplus plus protocol fees; gas reaches it only because the solver declares gas as its own fee, lowering surplus. The protocol fee cancels out of ranking. Once BYOS's cut equals the gas cost, `surplus - gas` is the score the autopilot will compute for the bid. The scoring formula caps effective buy output at the signed quote, using the smaller simulated output when present. It prices signed execution headroom as specified in ADR-0028.
 
 BYOS does not estimate protocol fees either — the driver applies them itself, then encodes and simulates. A solution that cannot absorb the fee fails that simulation and is dropped with no revert, no penalty, and no escrow debit. Estimating it before `/solve` is also impossible: fee policies arrive only in the `/solve` payload.
 
@@ -107,3 +107,12 @@ addresses alone misses native-marker orders. Hooks do not remove this risk.
 
 The Trampoline's ability to execute equal-address routes is unchanged. Its
 route-output floor alone does not establish that BYOS's encoded payout is safe.
+
+## Operator transaction gas headroom
+
+Keep the current sell-side declared gas-cut encoding and signed-allowance pricing.
+Open PR #128 proposes a different sell-order clearing-price mechanism using older
+gas inputs; it is not a dependency of this remediation and must not bypass the
+estimatedGas basis if revisited. No score or gas-cut economic change is introduced
+by adding headroom to operator debit/pause transaction limits. Those are distinct
+transactions, with their own state-dependent execution costs (ADR-0028).
