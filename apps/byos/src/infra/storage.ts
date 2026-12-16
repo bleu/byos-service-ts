@@ -6,7 +6,9 @@ import {
 	bufferEntries,
 	collateralState,
 	debitOperations,
+	deliveryObservations,
 	operatorNonces,
+	penaltyEntries,
 	proposals,
 	proposalsLog,
 	serviceState,
@@ -15,9 +17,10 @@ import {
 } from "../db/schema.js";
 import type { AuditEvent } from "../domain/audit.js";
 import { nativeSellValue } from "../domain/collateral.js";
-import type { DebitCollection } from "../domain/penalty.js";
+import { bufferDebit, type DebitCollection } from "../domain/penalty.js";
 import type { Proposal, SettlementOutcome } from "../domain/proposal.js";
 import type { Candidate } from "./candidate-store.js";
+import { serializeAuditKind } from "./jobs/audit-worker.js";
 import { pendingPenaltyBalance } from "./penalty-ledger.js";
 import {
 	eligibleNonSettlementPenalties,
@@ -82,6 +85,8 @@ export interface DebitOperation {
 	shortfall: bigint | null;
 	reason: Hex;
 	status: string;
+	operatorNonce: number | null;
+	attemptCount: number;
 	rawTransaction: Hex | null;
 	transactionHash: Hex | null;
 }
@@ -102,6 +107,8 @@ export function rowToDebitOperation(row: typeof debitOperations.$inferSelect): D
 		shortfall: row.shortfall === null ? null : BigInt(row.shortfall),
 		reason: row.reason as Hex,
 		status: row.status,
+		operatorNonce: row.operatorNonce,
+		attemptCount: row.attemptCount,
 		rawTransaction: (row.rawTransaction as Hex) ?? null,
 		transactionHash: (row.transactionHash as Hex) ?? null,
 	};
@@ -175,11 +182,24 @@ export async function recordDebitCollection(
 	});
 }
 
-export async function completeDebitOperation(db: Db, id: number, owner: string): Promise<boolean> {
+export async function completeDebitOperation(
+	db: Pick<Db, "update">,
+	id: number,
+	owner: string,
+	event?: AuditEvent,
+): Promise<boolean> {
 	const [row] = await db
 		.update(debitOperations)
 		.set({
 			status: "completed",
+			...(event
+				? {
+						auditEvent: {
+							occurredAt: event.occurredAt.toISOString(),
+							kind: serializeAuditKind(event.kind),
+						},
+					}
+				: {}),
 			leaseOwner: null,
 			leaseExpiresAt: null,
 			nextRetryAt: null,
@@ -211,6 +231,7 @@ export async function createDebitOperation(
 		.where(
 			and(
 				eq(debitOperations.sourceKind, operation.sourceKind),
+				sql`byos_source_digest(${debitOperations.sourceId}) = byos_source_digest(${operation.sourceId})`,
 				eq(debitOperations.sourceId, operation.sourceId),
 			),
 		);
@@ -276,32 +297,103 @@ export async function debitOperationStatus(db: Db, id: number): Promise<string |
 	return operation?.status ?? null;
 }
 
+function canResumeAttempt(
+	attempt: typeof settlementAttempts.$inferSelect,
+	operation: typeof debitOperations.$inferSelect,
+): boolean {
+	return (
+		attempt.status === "needs_reconciliation" &&
+		attempt.reconciliationReason === RETRY_RECONCILIATION_REASON &&
+		attempt.outcome === null &&
+		attempt.startedAt !== null &&
+		attempt.abandonedAt !== null &&
+		attempt.amount === operation.amount &&
+		attempt.subSolver === operation.subSolver
+	);
+}
+
 /** Returns a reconciliation-paused operation to the durable retry loop. */
 export async function resumeDebitOperation(db: Db, id: number): Promise<boolean> {
 	return db.transaction(async (tx) => {
 		const [operation] = await tx.select().from(debitOperations).where(eq(debitOperations.id, id));
 		if (operation?.status !== "needs_reconciliation") return false;
-		let attemptId: number | null = null;
+		const attemptIds: number[] = [];
+		if (operation.sourceKind === "penalty-batch") {
+			const members = await tx
+				.select({ entry: penaltyEntries, source: debitOperations })
+				.from(penaltyEntries)
+				.innerJoin(debitOperations, eq(debitOperations.id, penaltyEntries.sourceOperationId))
+				.where(eq(penaltyEntries.collectionOperationId, id));
+			if (
+				!members.length ||
+				members.some(
+					({ entry, source }) =>
+						entry.closed || source.status !== "pending" || source.subSolver !== operation.subSolver,
+				)
+			)
+				return false;
+			if (
+				members.reduce((sum, { source }) => sum + BigInt(source.amount), 0n) !==
+				BigInt(operation.amount)
+			)
+				return false;
+
+			const abandonment = members.filter(({ entry }) => entry.attemptId !== null);
+			const ids = abandonment.map(({ entry }) => entry.attemptId as number);
+			const attempts = ids.length
+				? await tx
+						.select()
+						.from(settlementAttempts)
+						.where(inArray(settlementAttempts.id, ids))
+						.orderBy(settlementAttempts.id)
+						.for("update")
+				: [];
+			for (const { entry, source } of abandonment) {
+				const attempt = attempts.find((row) => row.id === entry.attemptId);
+				if (!attempt || !canResumeAttempt(attempt, source)) return false;
+				attemptIds.push(attempt.id);
+			}
+
+			const proposalIds = members.map(({ entry }) => entry.proposalId);
+			await tx
+				.select({ id: proposals.id })
+				.from(proposals)
+				.where(inArray(proposals.id, proposalIds))
+				.orderBy(proposals.id)
+				.for("update");
+			const logs = await tx
+				.select()
+				.from(proposalsLog)
+				.where(inArray(proposalsLog.id, proposalIds))
+				.orderBy(proposalsLog.id)
+				.for("update");
+			if (
+				members.some(
+					({ entry, source }) =>
+						entry.attemptId === null &&
+						!logs.some(
+							(log) =>
+								log.id === entry.proposalId &&
+								log.status === "settleFailed" &&
+								(log.rejectionReason === null || log.rejectionReason === "SettlementReverted") &&
+								log.settlementTxHash === source.reason,
+						),
+				)
+			)
+				return false;
+		}
 		if (operation.sourceKind === "non-settlement") {
 			const match = /^attempt:([1-9]\d*)$/.exec(operation.sourceId);
 			if (!match?.[1]) return false; // Legacy charges require evidence review.
-			attemptId = Number(match[1]);
+			const attemptId = Number(match[1]);
 			if (!Number.isSafeInteger(attemptId)) return false;
 			const [attempt] = await tx
 				.select()
 				.from(settlementAttempts)
 				.where(eq(settlementAttempts.id, attemptId))
 				.for("update");
-			if (
-				attempt?.status !== "needs_reconciliation" ||
-				attempt.reconciliationReason !== RETRY_RECONCILIATION_REASON ||
-				attempt.outcome !== null ||
-				!attempt.startedAt ||
-				!attempt.abandonedAt ||
-				attempt.amount !== operation.amount ||
-				attempt.subSolver !== operation.subSolver
-			)
-				return false;
+			if (!attempt || !canResumeAttempt(attempt, operation)) return false;
+			attemptIds.push(attemptId);
 		}
 		const resumed = await tx
 			.update(debitOperations)
@@ -317,11 +409,11 @@ export async function resumeDebitOperation(db: Db, id: number): Promise<boolean>
 			.where(and(eq(debitOperations.id, id), eq(debitOperations.status, "needs_reconciliation")))
 			.returning({ id: debitOperations.id });
 		if (!resumed.length) return false;
-		if (attemptId !== null)
+		if (attemptIds.length)
 			await tx
 				.update(settlementAttempts)
 				.set({ status: "eligible", reconciliationReason: null })
-				.where(eq(settlementAttempts.id, attemptId));
+				.where(inArray(settlementAttempts.id, attemptIds));
 		return true;
 	});
 }
@@ -757,7 +849,7 @@ export async function applySettlementOutcome(
 }
 
 export async function recordPenalty(
-	db: Db,
+	db: Pick<Db, "update">,
 	proposal: Proposal,
 	amount: bigint,
 	penaltyTxHash: Hex,
@@ -971,7 +1063,7 @@ export async function fetchInflightDataBySubSolver(
 	bufferBalance: bigint;
 	penaltyBalance: bigint;
 }> {
-	const [proposalRows, bufferRows] = await Promise.all([
+	const [proposalRows, bufferBalance] = await Promise.all([
 		db
 			.select({
 				id: proposals.id,
@@ -984,18 +1076,8 @@ export async function fetchInflightDataBySubSolver(
 			.where(
 				and(eq(proposals.subSolver, subSolver.toLowerCase()), eq(proposals.status, "submitted")),
 			),
-		db
-			.select({ nativeTokenAmount: bufferEntries.nativeTokenAmount })
-			.from(bufferEntries)
-			.where(
-				and(
-					eq(bufferEntries.subSolver, subSolver.toLowerCase()),
-					sql`${bufferEntries.clearTxHash} IS NULL`,
-				),
-			),
+		bufferAdmissionReserve(db, subSolver),
 	]);
-
-	const bufferBalance = bufferRows.reduce((sum, r) => sum + BigInt(r.nativeTokenAmount), 0n);
 
 	const proposalData = proposalRows.map((r) => {
 		const gasUsed = r.gasUsed != null ? BigInt(r.gasUsed) : null;
@@ -1267,9 +1349,73 @@ export async function bufferEntryExistsForProposal(db: Db, proposalId: number): 
 	return rows.length > 0;
 }
 
+export async function pendingDeliveryObservations(db: Db) {
+	const rows = await db
+		.select({ proposal: proposalsLog, delta: deliveryObservations.delta })
+		.from(deliveryObservations)
+		.innerJoin(proposalsLog, eq(proposalsLog.id, deliveryObservations.proposalId))
+		.where(
+			and(
+				eq(deliveryObservations.completed, false),
+				notExists(
+					db.select().from(bufferEntries).where(eq(bufferEntries.proposalId, proposalsLog.id)),
+				),
+				sql`(${deliveryObservations.delta} IS NULL OR ${proposalsLog.buyTokenRefPrice}::numeric > 0)`,
+			),
+		);
+	return rows.map(({ proposal, delta }) => ({ proposal: rowToProposal(proposal), delta }));
+}
+
+export async function recordDeliveryObservation(db: Db, proposal: Proposal, delta: bigint) {
+	const gap = proposal.quoteBuyAmount - delta;
+	const refPrice = BigInt(proposal.buyTokenRefPrice ?? 0);
+	const completed = gap === 0n || refPrice > 0n;
+	await db.transaction(async (tx) => {
+		const [observation] = await tx
+			.select()
+			.from(deliveryObservations)
+			.where(eq(deliveryObservations.proposalId, proposal.id))
+			.for("update");
+		if (!observation || observation.completed) return;
+		if (observation.delta !== null && BigInt(observation.delta) !== delta)
+			throw new Error("Delivery observation conflicts with retained evidence");
+		if (gap !== 0n && completed) {
+			await insertBufferEntry(tx, {
+				subSolver: proposal.subSolver,
+				proposalId: proposal.id,
+				orderUid: proposal.orderUid,
+				buyToken: proposal.buyToken,
+				delta: delta.toString(),
+				gap: gap.toString(),
+				nativeTokenAmount: bufferDebit(gap, refPrice).toString(),
+			});
+		}
+		await tx
+			.update(deliveryObservations)
+			.set({ delta: delta.toString(), completed })
+			.where(eq(deliveryObservations.proposalId, proposal.id));
+	});
+}
+
+/** A credit can offset new delivery shortfalls while a frozen debit is pending. */
+export async function bufferAdmissionReserve(
+	db: Pick<Db, "execute">,
+	subSolver: Address,
+): Promise<bigint> {
+	const [row] = await db.execute<{ total: string }>(sql`
+		SELECT (
+			COALESCE(SUM(native_token_amount::numeric) FILTER (WHERE cleared), 0)
+			+ GREATEST(COALESCE(SUM(native_token_amount::numeric) FILTER (WHERE NOT cleared), 0), 0)
+		)::text AS total
+		FROM buffer_entries
+		WHERE sub_solver = ${subSolver.toLowerCase()} AND clear_tx_hash IS NULL
+	`);
+	return BigInt(row?.total ?? "0");
+}
+
 /** Inserts a buffer entry for a settled proposal. */
 export async function insertBufferEntry(
-	db: Db,
+	db: Pick<Db, "insert" | "select">,
 	entry: {
 		subSolver: Address;
 		proposalId: number;
@@ -1375,7 +1521,7 @@ export async function markBufferEntriesInFlight(
 
 /** Finalizes in-flight entries with the actual debit tx hash. */
 export async function finalizeBufferEntries(
-	db: Db,
+	db: Pick<Db, "update">,
 	subSolver: Address,
 	entryIds: number[],
 	clearTxHash: Hex,

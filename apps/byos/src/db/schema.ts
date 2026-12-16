@@ -60,12 +60,19 @@ export const debitOperations = pgTable(
 		operatorNonce: bigint("operator_nonce", { mode: "number" }),
 		rawTransaction: text("raw_transaction"),
 		transactionHash: text("transaction_hash"),
+		auditEvent: jsonb("audit_event"),
 		createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 		updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 	},
 	(table) => [
-		uniqueIndex("debit_operations_source_idx").on(table.sourceKind, table.sourceId),
+		uniqueIndex("debit_operations_source_idx").on(
+			table.sourceKind,
+			sql`byos_source_digest(${table.sourceId})`,
+		),
 		uniqueIndex("debit_operations_operator_nonce_idx").on(table.operatorKey, table.operatorNonce),
+		index("debit_operations_audit_pending_idx")
+			.on(table.id)
+			.where(sql`${table.auditEvent} IS NOT NULL`),
 		index("debit_operations_source_kind_status_idx").on(table.sourceKind, table.status),
 	],
 );
@@ -199,6 +206,22 @@ export const auditEvents = pgTable(
 // means under-delivery (debit); negative means over-delivery (credit).
 // Debits are slashed automatically when the outstanding balance exceeds MIN_COLLATERAL / 5.
 // Credits offset future shortfalls but are never paid out.
+
+export const deliveryObservations = pgTable(
+	"delivery_observations",
+	{
+		proposalId: bigint("proposal_id", { mode: "number" })
+			.primaryKey()
+			.references(() => proposalsLog.id),
+		delta: text(),
+		completed: boolean().notNull().default(false),
+	},
+	(table) => [
+		index("delivery_observations_pending_idx")
+			.on(table.proposalId)
+			.where(sql`NOT ${table.completed}`),
+	],
+);
 
 export const bufferEntries = pgTable(
 	"buffer_entries",

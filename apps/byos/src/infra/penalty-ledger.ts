@@ -35,7 +35,12 @@ export async function accumulatePenalty(
 		.from(penaltyEntries)
 		.where(eq(penaltyEntries.sourceOperationId, operation.id));
 	if (existing) return true;
-	if (operation.rawTransaction || operation.status === "completed") return false;
+	if (
+		operation.rawTransaction ||
+		operation.operatorNonce !== null ||
+		operation.status === "completed"
+	)
+		return false;
 	await db
 		.insert(penaltyEntries)
 		.values({ sourceOperationId: operation.id, proposalId, attemptId })
@@ -44,7 +49,10 @@ export async function accumulatePenalty(
 }
 
 /** Immutable source amounts, not delivery credits, define the penalty reserve. */
-export async function pendingPenaltyBalance(db: Db, subSolver: Address): Promise<bigint> {
+export async function pendingPenaltyBalance(
+	db: Pick<Db, "execute">,
+	subSolver: Address,
+): Promise<bigint> {
 	const address = subSolver.toLowerCase();
 	// One statement snapshot prevents a source-to-ledger handoff from temporarily
 	// disappearing between separate queries during concurrent admission.
@@ -92,7 +100,11 @@ async function reservePenaltyBatch(
 		if (
 			amount <= 0n ||
 			(amount < minCollateral / 5n &&
-				(availableBalance === undefined || availableBalance - amount >= minCollateral))
+				(availableBalance === undefined ||
+					availableBalance -
+						(await store.bufferAdmissionReserve(tx, subSolver)) -
+						(await pendingPenaltyBalance(tx, subSolver)) >=
+						minCollateral))
 		)
 			return;
 		let operation = members[0]?.source;
@@ -319,15 +331,7 @@ export async function runPenaltyCollections(config: {
 		.where(eq(penaltyEntries.closed, false));
 	for (const { address } of subSolvers) {
 		const effective = await config.effectiveBalance?.(address as Address);
-		const deliveryReserve = await store.outstandingBufferBalance(db, address as Address);
-		await reservePenaltyBatch(
-			db,
-			address as Address,
-			config.minCollateral,
-			effective === undefined
-				? undefined
-				: effective - (deliveryReserve > 0n ? deliveryReserve : 0n),
-		);
+		await reservePenaltyBatch(db, address as Address, config.minCollateral, effective);
 	}
 	const batches = await db
 		.selectDistinct({ id: penaltyEntries.collectionOperationId })
@@ -358,24 +362,29 @@ export async function runPenaltyCollections(config: {
 			),
 		);
 	for (const row of outbox) {
-		const event = row.auditEvent as AuditEvent;
-		const kind = event.kind;
-		if (kind.type !== "penalized" && kind.type !== "nonSettlementDebited")
-			throw new Error("Invalid penalty audit outbox");
-		await config.audit({
-			...event,
-			occurredAt: new Date(event.occurredAt),
-			kind: {
-				...kind,
-				amount: BigInt(kind.amount),
-				requestedAmount: BigInt(kind.requestedAmount ?? 0),
-				shortfall: BigInt(kind.shortfall ?? 0),
-			},
-		});
-		await db
-			.update(penaltyEntries)
-			.set({ auditEnqueued: true })
-			.where(eq(penaltyEntries.id, row.id));
+		try {
+			const event = row.auditEvent as AuditEvent;
+			const kind = event.kind;
+			if (kind.type !== "penalized" && kind.type !== "nonSettlementDebited")
+				throw new Error("Invalid penalty audit outbox");
+			await config.audit({
+				...event,
+				occurredAt: new Date(event.occurredAt),
+				kind: {
+					...kind,
+					amount: BigInt(kind.amount),
+					requestedAmount: BigInt(kind.requestedAmount ?? 0),
+					shortfall: BigInt(kind.shortfall ?? 0),
+				},
+			});
+			await db
+				.update(penaltyEntries)
+				.set({ auditEnqueued: true })
+				.where(eq(penaltyEntries.id, row.id));
+		} catch (error) {
+			if (!config.onError) throw error;
+			config.onError(new Error(`Penalty audit event ${row.id} remains pending`, { cause: error }));
+		}
 	}
 }
 

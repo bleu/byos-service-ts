@@ -48,3 +48,29 @@ outbox entries have stable identities and are re-enqueued after Redis outages.
 
 Replicas must use the same database and Redis. Collection updates a shared balance
 cache revision; candidates validated before that collection must be resubmitted.
+
+## Pending batches and operator nonce recovery
+
+Apply the stack as one release with the old financial workers stopped. Migration
+0021 stops on duplicate delivery entries. Migration 0024 also checks the exact
+membership and amount of every unfinished delivery debit, including databases
+where a previous build already ran 0021. If either check stops the migration,
+inspect the source IDs, ledger entries and any stored transaction receipts.
+Preserve frozen liability and signed bytes until the operator reconciles the
+operation. Take a fresh backup before repairing the affected ledger.
+
+If the worker reports an unsigned debit nonce requiring recovery, use the operation
+ID and the reserved operator nonce in the log. Check the stored transaction fields,
+the operator address and chain, and both latest and pending transaction counts.
+After addressing the cause of the failure, run
+`pnpm --filter @byos/byos debit:resume <operation-id>` from a built release.
+The worker retains the reserved nonce and uses any previously persisted signature.
+If source evidence now conflicts, or the nonce has been consumed by a different
+transaction, reconcile with the operator before resuming. Keep the nonce
+reservation and counter intact during investigation.
+
+A delivery with a nonzero token gap and a missing auction reference price stays
+pending with its authenticated receipt delta. Restore the original auction's
+buy-token reference price in proposal history once that evidence is available.
+The worker then values the retained delta and records the ledger entry once.
+Exact delivery completes immediately and creates no ledger entry.

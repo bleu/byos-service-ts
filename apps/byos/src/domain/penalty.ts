@@ -19,6 +19,12 @@ export type DebitOutcome = ({ status: "succeeded" } & DebitCollection) | "revert
 export interface DebitEscrow {
 	settlementCost(txHash: Hex): Promise<bigint>;
 	effectiveBalance?: (subSolver: Address) => Promise<bigint>;
+	/** Prepare RPC-dependent transaction fields before durably allocating a nonce. */
+	prepareDebit?: (
+		subSolver: Address,
+		amount: bigint,
+		reason: Hex,
+	) => Promise<(nonce: number) => Promise<{ rawTransaction: Hex; hash: Hex }>>;
 	/** Production operators reserve a nonce durably before signing. */
 	nonceContext?: () => Promise<{ key: string; pendingNonce: number }>;
 	/** Sign without broadcasting. The worker durably records these exact bytes first. */

@@ -58,6 +58,14 @@ export class EscrowOperator {
 		return { key: `${chainId}:${account.address.toLowerCase()}`, pendingNonce };
 	}
 
+	async prepareDebit(subSolver: Address, amount: bigint, reason: Hex) {
+		const { request, account } = await this.prepareDebitRequest(subSolver, amount, reason);
+		return async (nonce: number) => {
+			const rawTransaction = await account.signTransaction({ ...request, nonce });
+			return { rawTransaction, hash: keccak256(rawTransaction) };
+		};
+	}
+
 	/** Produces stable bytes which callers must persist before broadcasting. */
 	async signDebit(
 		subSolver: Address,
@@ -65,6 +73,17 @@ export class EscrowOperator {
 		reason: Hex,
 		nonce?: number,
 	): Promise<{ rawTransaction: Hex; hash: Hex }> {
+		const { request, account } = await this.prepareDebitRequest(subSolver, amount, reason, nonce);
+		const rawTransaction = await account.signTransaction(request);
+		return { rawTransaction, hash: keccak256(rawTransaction) };
+	}
+
+	private async prepareDebitRequest(
+		subSolver: Address,
+		amount: bigint,
+		reason: Hex,
+		nonce?: number,
+	) {
 		const account = this.walletClient.account;
 		if (!account?.signTransaction) throw new Error("escrow operator cannot sign transactions");
 		const data = encodeFunctionData({
@@ -80,10 +99,7 @@ export class EscrowOperator {
 			...(nonce === undefined ? {} : { nonce }),
 		});
 		const { account: _requestAccount, chain: _requestChain, ...transaction } = request;
-		const rawTransaction = await account.signTransaction(
-			transaction as Parameters<typeof account.signTransaction>[0],
-		);
-		return { rawTransaction, hash: keccak256(rawTransaction) };
+		return { account, request: transaction as Parameters<typeof account.signTransaction>[0] };
 	}
 
 	async broadcastSignedDebit(rawTransaction: Hex): Promise<Hex> {
