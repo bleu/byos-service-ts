@@ -220,6 +220,8 @@ export function createSolveRoute(config: SolveConfig) {
 			let bestCut: ReturnType<typeof gasCutSize> = null;
 
 			for (const candidate of candidates) {
+				// V1 must also exclude loose candidates admitted before the configuration cutover.
+				if (candidate.minBuyAmount !== candidate.quoteBuyAmount) continue;
 				// Skip expired
 				if (candidate.validUntil <= now) continue;
 

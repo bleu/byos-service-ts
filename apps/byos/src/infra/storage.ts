@@ -1497,3 +1497,21 @@ export async function reserveBufferBatch(
 		return rowToDebitOperation(operation);
 	});
 }
+
+/** Lifetime totals from retained delivery evidence, including cleared batches. */
+export async function slippageTotals(db: Db, subSolver: Address) {
+	const [totals] = await db
+		.select({
+			positive: sql<string>`COALESCE(SUM(GREATEST(-CAST(${bufferEntries.nativeTokenAmount} AS numeric), 0)), 0)`,
+			negative: sql<string>`COALESCE(SUM(GREATEST(CAST(${bufferEntries.nativeTokenAmount} AS numeric), 0)), 0)`,
+		})
+		.from(bufferEntries)
+		.where(eq(bufferEntries.subSolver, subSolver.toLowerCase()));
+	const positiveAmount = BigInt(totals?.positive ?? "0");
+	const negativeAmount = BigInt(totals?.negative ?? "0");
+	return {
+		positiveAmount: positiveAmount.toString(),
+		negativeAmount: negativeAmount.toString(),
+		netAmount: (positiveAmount - negativeAmount).toString(),
+	};
+}

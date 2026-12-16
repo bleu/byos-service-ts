@@ -34,7 +34,7 @@ function sampleCandidate(overrides?: Partial<Candidate>): Candidate {
 		orderUid: ORDER_UID,
 		orderUidHash: `0x${"cc".repeat(32)}` as Hex,
 		sellAmount: 1_000_000n,
-		minBuyAmount: 950_000n,
+		minBuyAmount: 1_000_000n,
 		quoteBuyAmount: 1_000_000n,
 		gasLimit: 1_000_000n,
 		sellToken: SELL_TOKEN as Address,
@@ -252,3 +252,11 @@ it.each([false, true])(
 		expect(json.solutions).toEqual([]);
 	},
 );
+
+it("does not select a loose candidate retained from before v1 cutover", async () => {
+	const candidate = sampleCandidate({ minBuyAmount: 900_000n });
+	const candidateStore = new CandidateStore();
+	await candidateStore.add(candidate);
+	const json = await postSolve(createSolveApp(candidateStore), buildAuction(candidate.orderUid));
+	expect(json.solutions).toHaveLength(0);
+});
