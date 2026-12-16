@@ -129,6 +129,13 @@ async function main() {
 		minCollateral: ctx.minCollateralWei,
 		workerId: `penalty-${randomUUID()}`,
 		onAuditEvent: ctx.onAuditEvent,
+		notifyDebitExhausted: slackWorker
+			? (title, details) =>
+					enqueueSlackNotification(
+						ctx.queues.slackNotification,
+						slackMessage(config.CHAIN_ID, title, details),
+					)
+			: undefined,
 		logger: logger.child({ worker: "penalty" }),
 	});
 

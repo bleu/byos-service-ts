@@ -25,6 +25,7 @@ export interface PenaltyWorkerConfig {
 	collateralRatioBps: bigint;
 	minCollateral: bigint;
 	onAuditEvent: (event: AuditEvent) => void;
+	notifyDebitExhausted?: (title: string, details: string) => Promise<void>;
 	logger: Logger;
 	/** Unique process-instance identity used only for expiring database leases. */
 	workerId: string;
@@ -153,13 +154,30 @@ async function durableDebit(
 		if (broadcastOutcome === "reverted") throw new Error(`debit tx ${transactionHash} reverted`);
 		throw new Error(`debit tx ${transactionHash} outcome is not yet known`);
 	} catch (e) {
-		await store.recordDebitFailure(
+		const needsReconciliation = await store.recordDebitFailure(
 			db,
 			claimed.id,
 			owner,
 			e instanceof Error ? e.message : String(e),
 		);
-		logger.warn({ err: e, operationId: claimed.id }, "durable debit deferred");
+		if (needsReconciliation) {
+			logger.error({ err: e, operationId: claimed.id }, "debit retry budget exhausted");
+			const details = [
+				`Sub-solver: ${subSolver}`,
+				`Operation: ${claimed.id}`,
+				`Requested amount (native-token wei): ${claimed.amount}`,
+			].join("\n");
+			try {
+				await config.notifyDebitExhausted?.(
+					"Escrow debit retry budget exhausted. Manual reconciliation required.",
+					details,
+				);
+			} catch (err) {
+				logger.error({ err, operationId: claimed.id }, "could not enqueue debit exhaustion alert");
+			}
+		} else {
+			logger.warn({ err: e, operationId: claimed.id }, "durable debit deferred");
+		}
 		return null;
 	}
 }

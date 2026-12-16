@@ -227,8 +227,8 @@ export async function recordDebitFailure(
 	id: number,
 	owner: string,
 	error: string,
-): Promise<void> {
-	await db
+): Promise<boolean> {
+	const [operation] = await db
 		.update(debitOperations)
 		.set({
 			attemptCount: sql`${debitOperations.attemptCount} + 1`,
@@ -240,7 +240,8 @@ export async function recordDebitFailure(
 			updatedAt: sql`now()`,
 		})
 		.where(and(eq(debitOperations.id, id), eq(debitOperations.leaseOwner, owner)))
-		.returning({ attemptCount: debitOperations.attemptCount });
+		.returning({ status: debitOperations.status });
+	return operation?.status === "needs_reconciliation";
 }
 
 export async function debitOperationStatus(db: Db, id: number): Promise<string | null> {

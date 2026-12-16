@@ -347,9 +347,15 @@ describe("revert debits", () => {
 			},
 		};
 
+		const notifyDebitExhausted = vi.fn(async (_title: string, _details: string) => {});
 		for (let tick = 0; tick < 12; tick++) {
-			await runRevertDebits({ ...config(operator), workerId: `replica-${tick}` }, new Map());
+			await runRevertDebits(
+				{ ...config(operator), workerId: `replica-${tick}`, notifyDebitExhausted },
+				new Map(),
+			);
+			expect(notifyDebitExhausted).toHaveBeenCalledTimes(tick < 9 ? 0 : 1);
 		}
+		expect(notifyDebitExhausted.mock.calls[0]?.[0]).toContain("retry budget exhausted");
 
 		expect((await store.getIncludingLog(ctx.db, id))?.status).toBe("settleFailed");
 		expect(signCalls).toBe(1);
