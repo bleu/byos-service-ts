@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       propose:
-        description: Propose an Avalanche staging release after image verification
+        description: Propose a release for all BYOS Kubernetes environments after image verification
         type: boolean
         default: false
   workflow_call:

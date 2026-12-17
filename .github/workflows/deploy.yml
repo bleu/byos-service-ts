@@ -3,6 +3,7 @@ name: deploy
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,26 +14,15 @@ concurrency:
 
 jobs:
   lint:
+    if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/lint.yml
   test:
+    if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/test.yml
-
-  deploy:
-    needs: [lint, test]
-    uses: ./.github/workflows/deploy-hetzner.yml
-    permissions:
-      contents: read
-      id-token: write
-    with:
-      scope: --all
-    secrets:
-      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-      HETZNER_SSH_PRIVATE_KEY: ${{ secrets.HETZNER_SSH_PRIVATE_KEY }}
 
   publish-kubernetes:
     needs: [lint, test]
-    if: vars.BYOS_AVAX_STAGING_AUTO_PROMOTION_ENABLED == 'true'
+    if: github.ref == 'refs/heads/main' && vars.BYOS_AVAX_STAGING_AUTO_PROMOTION_ENABLED == 'true'
     uses: ./.github/workflows/publish-kubernetes.yml
     permissions:
       contents: read

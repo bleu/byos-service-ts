@@ -1,4 +1,4 @@
-"""Open a single GitOps release for the two audited BYOS staging images."""
+"""Open a single GitOps release for the two audited images shared by all BYOS environments."""
 
 import json
 import os
@@ -47,19 +47,19 @@ def propose(infra, service, admin, revision, run):
     current = (infra / RELEASE).read_text()
     previous = re.findall(r"^# source-run: ([1-9][0-9]*)$", current, re.MULTILINE)
     if len(previous) != 1:
-        raise ValueError("No bootstrapped Avalanche staging release")
+        raise ValueError("No bootstrapped BYOS release")
     if int(previous[0]) >= int(run):
-        print("Avalanche staging already has this release or a newer one")
+        print("BYOS already has this release or a newer one")
         return
 
     branch = f"joao/infra-{APPLICATION}-{revision[:12]}-{service[7:19]}-{admin[7:19]}"
     existing = gh("pr", "list", "--repo", INFRA, "--base", "main", "--head", branch,
                   "--state", "all", "--json", "number")
     if json.loads(existing):
-        print("Avalanche staging already has a proposal for these images")
+        print("BYOS already has a proposal for these images")
         return
 
-    title = f"chore: release {APPLICATION}"
+    title = "chore: release byos"
     if git("ls-remote", "--heads", "origin", branch).strip():
         git("fetch", "origin", branch)
         if git("show", f"FETCH_HEAD:{RELEASE}") != desired:
@@ -74,7 +74,7 @@ def propose(infra, service, admin, revision, run):
     marker = json.dumps({"revision": revision, "digest": service, "admin_digest": admin, "run": int(run)},
                         separators=(",", ":"))
     body = (
-        "Promote the audited ARM64 service and admin images together for Avalanche staging.\n\n"
+        "Promote the audited ARM64 service and admin images together for all BYOS Kubernetes environments.\n\n"
         f"Source workflow run https://github.com/{SOURCE}/actions/runs/{run}\n\n"
         f"<!-- {APPLICATION}-auto-release-v1 {marker} -->\n"
     )

@@ -87,6 +87,9 @@ class ReleaseTests(unittest.TestCase):
             server.manifest(self.root)["staging"], ["byos", "fynd", "postgres", "redis"]
         )
 
+    def test_migrated_repository_has_no_active_compose_projects(self):
+        self.assertEqual(server.manifest(ROOT), {})
+
     def test_invalid_manifest_and_duplicate_keys_fail(self):
         for text in [
             "{}",
@@ -571,11 +574,8 @@ class ComposeResolutionTests(unittest.TestCase):
                 )
 
     def test_avalanche_projects_resolve_without_fynd_files_or_port_settings(self):
-        declared = server.manifest(ROOT)
         expected = ["byos", "admin", "binance-subsolver", "postgres", "redis"]
-        self.assertNotIn("avax-staging", declared)
         for index, project in enumerate(("avax-prod",)):
-            self.assertEqual(declared[project], expected)
             directory = self.root / "env" / project
             directory.mkdir(parents=True)
             port_keys = [
@@ -663,8 +663,7 @@ class ComposeResolutionTests(unittest.TestCase):
             )
             self.assertEqual(entry["ports"][0]["target"], port)
 
-    def test_base_manifest_projects_resolve_with_independent_volumes(self):
-        declared = server.manifest(ROOT)
+    def test_base_projects_resolve_with_independent_volumes(self):
         expected = [
             "byos",
             "admin",
@@ -676,7 +675,6 @@ class ComposeResolutionTests(unittest.TestCase):
         ]
         rendered_projects = []
         for index, project in enumerate(("base-staging", "base-prod")):
-            self.assertEqual(declared[project], expected)
             directory = self.root / "env" / project
             directory.mkdir(parents=True)
             port_keys = [
