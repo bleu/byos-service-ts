@@ -68,6 +68,16 @@ describe("seeded e2e prerequisites", () => {
 		await seedE2ePrerequisites();
 		expectNoTransactions();
 	});
+	it("detects a Trampoline that was deployed before an interrupted seed reached finality", async () => {
+		mocks.getCode.mockImplementation(async ({ blockTag }: { blockTag?: string }) =>
+			blockTag === "finalized" ? "0x" : balances.code,
+		);
+
+		await expect(seedE2ePrerequisites()).resolves.toBe(true);
+		await expect(assertE2ePrerequisites()).rejects.toThrow("finalized Trampoline");
+		expectNoTransactions();
+	});
+
 	it("tops up only missing balances and creates missing approvals and Trampoline", async () => {
 		balances = {
 			escrow: 1n * 10n ** 18n,

@@ -2,8 +2,8 @@
  * A settlement that reverts on-chain is charged to the sub-solver exactly once.
  *
  * The route signs its exact quote as the output floor (v1 zero slippage). After
- * BYOS bids, mining pauses until the driver's settlement is pending; a WETH
- * purchase is then mined ahead of it, so the floor check reverts on-chain.
+ * mining pauses before admission, a WETH purchase can be mined ahead of the
+ * driver's settlement, causing the route to revert on-chain.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cancelProposals, submitProposalInAuction, waitForProposalStatus } from "./helpers/byos.js";
@@ -23,7 +23,6 @@ import {
 	quote,
 	restoreFixtureTokens,
 	sendWethBuy,
-	waitForBid,
 } from "./helpers/financial.js";
 import { E2E_FIXTURES, fixtureWallet } from "./helpers/fixtures.js";
 import { revertNextSettlement } from "./helpers/mining.js";
@@ -80,27 +79,29 @@ describe("reverted settlement penalty", () => {
 		);
 		orders.push(orderUid);
 		const buyAmount = await quote(CONTRACTS.usdc, CONTRACTS.weth, SELL_AMOUNT);
-		const { id, response } = await submitProposalInAuction(
-			exactProposal(
-				FIXTURE.subSolver,
-				orderUid,
-				CONTRACTS.usdc,
-				CONTRACTS.weth,
-				SELL_AMOUNT,
-				buyAmount,
-				1_000_000n,
-			),
-			timing,
-		);
-		expect(response.ok, `admission failed (${response.status})`).toBe(true);
-		proposals.push(id);
-		timing(`proposal ${id} admitted`);
-
-		await waitForBid(subSolverWallet, id);
-		timing("BYOS bid the proposal; pausing mining");
+		let id: number | undefined;
 		const { settlement } = await revertNextSettlement({
+			orderUid,
+			submit: async () => {
+				const result = await submitProposalInAuction(
+					exactProposal(
+						FIXTURE.subSolver,
+						orderUid,
+						CONTRACTS.usdc,
+						CONTRACTS.weth,
+						SELL_AMOUNT,
+						buyAmount,
+						1_000_000n,
+					),
+					timing,
+				);
+				if (!result.response.ok) throw new Error(await result.response.text());
+				proposals.push(result.id);
+				id = result.id;
+			},
 			before: async () => [await sendWethBuy(WETH_BUY)],
 		});
+		if (id === undefined) throw new Error("Expected a proposal to be admitted");
 		expect(settlement.status).toBe("reverted");
 		timing(`settlement ${settlement.transactionHash} reverted on-chain`);
 
@@ -145,8 +146,7 @@ describe("reverted settlement penalty", () => {
 			shortfall: "0",
 		});
 		const entries = await penaltyEntries(id);
-		expect(entries).toHaveLength(1);
-		expect(entries[0]?.closed).toBe(true);
+		expect(entries).toEqual([{ closed: true, collectionOperationId: operation?.id }]);
 		timing("debit bookkeeping verified");
 	});
 });

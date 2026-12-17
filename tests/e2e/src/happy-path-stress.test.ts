@@ -1,14 +1,10 @@
-import { TrampolineFactoryAbi } from "@byos/common";
-import { E2E_FIXTURES } from "./helpers/fixtures.js";
-import { assertE2ePrerequisites } from "./helpers/prerequisites.js";
-import { createTimingLog } from "./helpers/timing.js";
 /**
  * Settlement correctness under a burst: every order fills on-chain and BYOS records success.
  * Run pnpm test:e2e with the full stack running.
  * Use E2E_STRESS_ORDERS to choose the burst size (default 70).
  */
 
-import { TrampolineAbi } from "@byos/common";
+import { TrampolineAbi, TrampolineFactoryAbi } from "@byos/common";
 import {
 	type Address,
 	createWalletClient,
@@ -29,8 +25,12 @@ import {
 } from "./helpers/byos.js";
 import { anvilMainnet, publicClient } from "./helpers/clients.js";
 import { ACCOUNTS, CONFIG, CONTRACTS } from "./helpers/config.js";
+import { topUpToken } from "./helpers/financial.js";
+import { E2E_FIXTURES } from "./helpers/fixtures.js";
 import { buildSellInteractions } from "./helpers/interactions.js";
 import { cancelOrders, getAmountsOut, signAndSubmitOrder } from "./helpers/orderbook.js";
+import { assertE2ePrerequisites } from "./helpers/prerequisites.js";
+import { createTimingLog } from "./helpers/timing.js";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -43,7 +43,9 @@ const trampolines: Address[] = [];
 
 const SELL_TOKEN = CONTRACTS.usdc;
 const BUY_TOKEN = CONTRACTS.weth;
-const SELL_AMOUNT = 10_000_000n; // 10 USDC (6 dec)
+// Leave room for the priced execution allowance as the auction gas price moves.
+const SELL_AMOUNT = 100_000_000n; // 100 USDC (6 dec)
+const EXECUTION_GAS_LIMIT = 250_000n;
 
 // ── Wallets ───────────────────────────────────────────────────────────────────
 
@@ -71,6 +73,11 @@ const subSolvers = [
 
 beforeAll(async () => {
 	const timing = createTimingLog("stress setup");
+	await topUpToken(
+		ACCOUNTS.trader.address,
+		SELL_TOKEN,
+		BigInt(N) * SELL_AMOUNT + E2E_FIXTURES.stress.seedUsdc,
+	);
 	await Promise.all([
 		assertE2ePrerequisites(E2E_FIXTURES.standard),
 		assertE2ePrerequisites(E2E_FIXTURES.stress),
@@ -171,7 +178,7 @@ it(`all ${N} concurrent orders settle with overlapping sub-solver proposals`, {
 					sellAmount: SELL_AMOUNT,
 					minBuyAmount: signedBuyAmount,
 					quoteBuyAmount: signedBuyAmount,
-					gasLimit: 1_000_000n,
+					gasLimit: EXECUTION_GAS_LIMIT,
 					interactions,
 					validUntilOffset: 300,
 				},

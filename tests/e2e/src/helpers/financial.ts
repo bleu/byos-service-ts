@@ -7,9 +7,8 @@ import {
 	maxUint256,
 	pad,
 	parseAbi,
-	type WalletClient,
 } from "viem";
-import { getProposal, type SubmitProposalParams } from "./byos.js";
+import type { SubmitProposalParams } from "./byos.js";
 import { deployerWallet, publicClient } from "./clients.js";
 import { CONTRACTS } from "./config.js";
 import { type E2eFixture, FINANCIAL_IDENTITIES, fixtureWallet } from "./fixtures.js";
@@ -77,28 +76,6 @@ export function exactProposal(
 		gasLimit,
 		interactions: buildSellInteractions(sellToken, buyToken, sellAmount, buyAmount),
 	};
-}
-
-/** Statuses at or after the moment BYOS sent the proposal as its bid. */
-const BID_OR_LATER = ["submitted", "settled", "settleFailed", "penalized", "lost"];
-
-/** Poll quickly until BYOS bids the proposal; fail if it is rejected first. */
-export async function waitForBid(
-	wallet: WalletClient,
-	proposalId: number,
-	maxWaitMs = 60_000,
-): Promise<{ status: string; [key: string]: unknown }> {
-	const deadline = Date.now() + maxWaitMs;
-	let last = "unobserved";
-	while (Date.now() < deadline) {
-		const proposal = await getProposal(wallet, proposalId);
-		last = `${proposal.status} (${String(proposal.rejectionReason ?? "")})`;
-		if (BID_OR_LATER.includes(proposal.status)) return proposal;
-		if (proposal.status !== "candidate")
-			throw new Error(`Proposal ${proposalId} left candidacy without a bid: ${last}`);
-		await new Promise((resolve) => setTimeout(resolve, 150));
-	}
-	throw new Error(`Proposal ${proposalId} was not bid within ${maxWaitMs}ms; last ${last}`);
 }
 
 /** Large orders consume the seeded balance, so financial tests top it up themselves. */
