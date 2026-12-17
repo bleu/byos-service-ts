@@ -36,6 +36,7 @@ fi
 E2E_SERVICES=(
   chain-deployer
   chain
+  block-ticker
   db
   db-migrations
   coingecko-mock

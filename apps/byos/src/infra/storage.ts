@@ -630,18 +630,13 @@ export async function writeToLog(
 		.onConflictDoNothing();
 }
 
-/**
- * Inserts a candidate into the proposals table as submitted.
- * Called by /solve when a candidate is selected for a solution.
- */
-export async function insertAsSubmitted(
-	db: Pick<Db, "insert">,
+function submittedRow(
 	candidate: Candidate,
 	buyTokenRefPrice: string,
 	solutionPrices: SolutionPrices,
-	settlementPenaltyCap: bigint | null = null,
-): Promise<void> {
-	await db.insert(proposals).values({
+	settlementPenaltyCap: bigint | null,
+) {
+	return {
 		id: candidate.id,
 		subSolver: candidate.subSolver.toLowerCase(),
 		orderUid: candidate.orderUid.toLowerCase(),
@@ -662,7 +657,7 @@ export async function insertAsSubmitted(
 		nonce: candidate.nonce.toString(),
 		signature: candidate.signature.toLowerCase(),
 		simulationFailureParams: candidate.simulationParams ?? null,
-		status: "submitted",
+		status: "submitted" as const,
 		rejectionReason: null,
 		gasUsed: Number(candidate.gasUsed),
 		estimatedGas: candidate.estimatedGas.toString(),
@@ -677,65 +672,160 @@ export async function insertAsSubmitted(
 		clearingPrices: solutionPrices.clearingPrices,
 		auctionId: candidate.auctionId,
 		createdAt: candidate.createdAt,
-	});
+	};
 }
 
-/** Admit a bid against the same committed proposals across all /solve replicas. */
-export async function tryInsertCollateralizedBid(
-	db: Db,
+/**
+ * Inserts a candidate into the proposals table as submitted.
+ */
+export async function insertAsSubmitted(
+	db: Pick<Db, "insert">,
 	candidate: Candidate,
 	buyTokenRefPrice: string,
 	solutionPrices: SolutionPrices,
-	settlementPenaltyCap: bigint,
+	settlementPenaltyCap: bigint | null = null,
+): Promise<void> {
+	await db
+		.insert(proposals)
+		.values(submittedRow(candidate, buyTokenRefPrice, solutionPrices, settlementPenaltyCap));
+}
+
+/** One route /solve could bid for an order. */
+export interface BidOption {
+	candidate: Candidate;
+	buyTokenRefPrice: string;
+	solutionPrices: SolutionPrices;
+	settlementPenaltyCap: bigint;
+}
+
+/**
+ * Admit at most one bid per order against the committed bids of every /solve
+ * replica. Orders are taken in the given order and their options best first;
+ * an option is taken only while its sub-solver's collateral covers it together
+ * with that sub-solver's other bids.
+ *
+ * One transaction serves the whole auction, so its cost grows with the number
+ * of sub-solvers, not orders: /solve must answer before the driver's deadline.
+ * Returns the admitted option per order, or null.
+ */
+export async function insertCollateralizedBids(
+	db: Db,
+	orders: readonly (readonly BidOption[])[],
 	minCollateral: bigint,
 	collateralRatioBps: bigint,
-	cachedBalance: (revision: string) => bigint | null,
-): Promise<boolean> {
-	const subSolver = candidate.subSolver.toLowerCase() as Address;
-	const gasPrice = BigInt(solutionPrices.auctionGasPrice);
+	cachedBalance: (subSolver: Address, revision: string) => bigint | null,
+): Promise<(BidOption | null)[]> {
+	const subSolvers = [
+		...new Set(
+			orders.flatMap((options) =>
+				options.map((option) => option.candidate.subSolver.toLowerCase() as Address),
+			),
+		),
+	].sort();
+	if (subSolvers.length === 0) return orders.map(() => null);
+	const candidateIds = orders.flatMap((options) => options.map((option) => option.candidate.id));
+
 	return db.transaction(
 		async (tx) => {
 			await tx.execute(sql`SET LOCAL lock_timeout = '25ms'`);
-			await tx.execute(
-				sql`SELECT pg_advisory_xact_lock(hashtextextended(${`collateral:${subSolver}`}, 0))`,
+			// Sorted, so concurrent replicas cannot deadlock on each other's locks.
+			for (const subSolver of subSolvers)
+				await tx.execute(
+					sql`SELECT pg_advisory_xact_lock(hashtextextended(${`collateral:${subSolver}`}, 0))`,
+				);
+
+			const [existing, collections, inflights] = await Promise.all([
+				tx.select({ id: proposals.id }).from(proposals).where(inArray(proposals.id, candidateIds)),
+				tx.select().from(collateralState).where(inArray(collateralState.subSolver, subSolvers)),
+				Promise.all(subSolvers.map((subSolver) => fetchInflightDataBySubSolver(tx, subSolver))),
+			]);
+			const taken = new Set(existing.map((row) => row.id));
+			const collectionBySubSolver = new Map(collections.map((row) => [row.subSolver, row]));
+
+			const accounts = new Map(
+				subSolvers.map((subSolver, index) => {
+					const inflight = inflights[index] ?? {
+						proposals: [],
+						bufferBalance: 0n,
+						penaltyBalance: 0n,
+					};
+					const collection = collectionBySubSolver.get(subSolver);
+					const balance = cachedBalance(subSolver, String(collection?.revision ?? 0));
+					const available =
+						balance === null
+							? null
+							: availableCollateral(balance, inflight.bufferBalance, inflight.penaltyBalance);
+					const eligible =
+						balance !== null &&
+						balance >= minCollateral &&
+						available !== null &&
+						!(inflight.penaltyBalance > 0n && available < minCollateral);
+					return [
+						subSolver,
+						{
+							collectedAt: collection?.updatedAt ?? null,
+							eligible,
+							available: available ?? 0n,
+							inflight: inflight.proposals,
+							exposure: null as bigint | null,
+						},
+					];
+				}),
 			);
 
-			const inflight = await fetchInflightDataBySubSolver(tx, subSolver);
-			const [collection] = await tx
-				.select()
-				.from(collateralState)
-				.where(eq(collateralState.subSolver, subSolver));
-			if (collection && candidate.createdAt <= collection.updatedAt) return false;
-			const balance = cachedBalance(String(collection?.revision ?? 0));
-			if (balance === null || balance < minCollateral) return false;
-			const available = availableCollateral(
-				balance,
-				inflight.bufferBalance,
-				inflight.penaltyBalance,
-			);
-			if (inflight.penaltyBalance > 0n && available < minCollateral) return false;
+			const chosen = orders.map((options) => {
+				for (const option of options) {
+					const { candidate } = option;
+					if (taken.has(candidate.id)) continue;
+					const account = accounts.get(candidate.subSolver.toLowerCase() as Address);
+					if (!account?.eligible) continue;
+					if (account.collectedAt && candidate.createdAt <= account.collectedAt) continue;
+					const gasPrice = BigInt(option.solutionPrices.auctionGasPrice);
+					// Committed bids keep the gas price of their own auction.
+					account.exposure ??= account.inflight.reduce((sum, bid) => {
+						const cap =
+							bid.settlementPenaltyCap ??
+							penaltyCap(bid.sellAmountNative, collateralRatioBps, minCollateral);
+						const gas =
+							bid.estimatedGas === null
+								? (bid.gasUsed ?? ESCROW_GAS_ESTIMATION)
+								: effectiveGas(bid.estimatedGas);
+						return sum + cap + gas * (bid.auctionGasPrice ?? gasPrice);
+					}, 0n);
+					const cost =
+						option.settlementPenaltyCap + effectiveGas(candidate.estimatedGas) * gasPrice;
+					if (account.exposure + cost > account.available) continue;
+					account.exposure += cost;
+					return option;
+				}
+				return null;
+			});
 
-			let exposure = settlementPenaltyCap + effectiveGas(candidate.estimatedGas) * gasPrice;
-			for (const bid of inflight.proposals) {
-				const cap =
-					bid.settlementPenaltyCap ??
-					penaltyCap(bid.sellAmountNative, collateralRatioBps, minCollateral);
-				const gas =
-					bid.estimatedGas === null
-						? (bid.gasUsed ?? ESCROW_GAS_ESTIMATION)
-						: effectiveGas(bid.estimatedGas);
-				exposure += cap + gas * (bid.auctionGasPrice ?? gasPrice);
-			}
-			if (exposure > available) return false;
-
-			await insertAsSubmitted(
-				tx,
-				candidate,
-				buyTokenRefPrice,
-				solutionPrices,
-				settlementPenaltyCap,
+			const rows = chosen.flatMap((option) =>
+				option
+					? [
+							submittedRow(
+								option.candidate,
+								option.buyTokenRefPrice,
+								option.solutionPrices,
+								option.settlementPenaltyCap,
+							),
+						]
+					: [],
 			);
-			return true;
+			if (rows.length === 0) return chosen;
+			const inserted = new Set(
+				(
+					await tx
+						.insert(proposals)
+						.values(rows)
+						.onConflictDoNothing()
+						.returning({ id: proposals.id })
+				).map((row) => row.id),
+			);
+			// A row that lost a race is not bid; its reserve only made this
+			// auction more conservative.
+			return chosen.map((option) => (option && inserted.has(option.candidate.id) ? option : null));
 		},
 		{ isolationLevel: "read committed" },
 	);

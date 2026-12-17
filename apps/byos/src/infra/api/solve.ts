@@ -189,6 +189,12 @@ export function createSolveRoute(config: SolveConfig) {
 		const solutions: Solution[] = [];
 		const selectedCandidateIds: number[] = [];
 		const selectedOrderUids = new Set<string>();
+		const minCollateral = config.minCollateral ?? 10n ** 16n;
+		const collateralRatioBps = config.collateralRatioBps ?? 4n;
+		const bidOrders: {
+			order: AuctionOrder;
+			options: { solution: Solution; bid: store.BidOption }[];
+		}[] = [];
 
 		for (const order of auction.orders) {
 			if (selectedOrderUids.has(order.uid.toLowerCase())) continue;
@@ -275,59 +281,77 @@ export function createSolveRoute(config: SolveConfig) {
 			}
 
 			ranked.sort((a, b) => (a.score > b.score ? -1 : a.score < b.score ? 1 : 0));
-			for (const { candidate, cut } of ranked) {
+			const options = ranked.flatMap(({ candidate, cut }) => {
 				const solution = buildSolution(candidate.id, order, candidate, candidate.gasUsed, cut);
-				if (!solution) continue;
-
-				if (auctionId !== null) {
-					const minCollateral = config.minCollateral ?? 10n ** 16n;
-					const collateralRatioBps = config.collateralRatioBps ?? 4n;
-					try {
-						const accepted = await store.tryInsertCollateralizedBid(
-							config.db,
-							candidate,
-							auction.tokens[order.buyToken]?.referencePrice ?? "0",
-							{
-								sellTokenRefPrice: tokenInfo?.referencePrice ?? "0",
-								surplusTokenRefPrice: surplusTokenInfo?.referencePrice ?? "0",
-								auctionGasPrice: auctionGasPrice.toString(),
-								clearingPrices: solution.prices,
-							},
-							perProposalCL(
-								candidate.sellAmount,
-								sellTokenPrice,
-								collateralRatioBps,
-								minCollateral,
-							),
-							minCollateral,
+				return solution ? [{ candidate, solution }] : [];
+			});
+			if (options.length === 0) continue;
+			selectedOrderUids.add(order.uid.toLowerCase());
+			bidOrders.push({
+				order,
+				options: options.map(({ candidate, solution }) => ({
+					solution,
+					bid: {
+						candidate,
+						buyTokenRefPrice: auction.tokens[order.buyToken]?.referencePrice ?? "0",
+						solutionPrices: {
+							sellTokenRefPrice: tokenInfo?.referencePrice ?? "0",
+							surplusTokenRefPrice: surplusTokenInfo?.referencePrice ?? "0",
+							auctionGasPrice: auctionGasPrice.toString(),
+							clearingPrices: solution.prices,
+						},
+						settlementPenaltyCap: perProposalCL(
+							candidate.sellAmount,
+							sellTokenPrice,
 							collateralRatioBps,
-							(revision) => config.validator.cachedBalance?.(candidate.subSolver, revision) ?? null,
-						);
-						if (!accepted) continue;
-					} catch (err) {
-						log?.warn({ err, proposalId: candidate.id }, "failed to commit collateralized bid");
-						break;
-					}
-				}
-
-				solutions.push(solution);
-				selectedCandidateIds.push(candidate.id);
-				selectedOrderUids.add(order.uid.toLowerCase());
-				log?.info(
-					{
-						proposalId: candidate.id,
-						orderUid: order.uid,
-						subSolver: candidate.subSolver,
-						sellToken: candidate.sellToken,
-						buyToken: candidate.buyToken,
-						quoteBuyAmount: candidate.quoteBuyAmount.toString(),
-						gasLimit: candidate.gasLimit.toString(),
+							minCollateral,
+						),
 					},
-					"solution included",
+				})),
+			});
+		}
+		selectedOrderUids.clear();
+
+		// Quote requests answer with the best route and write nothing. Real
+		// auctions commit every bid, collateral permitting, in one transaction.
+		let admitted: (store.BidOption | null)[];
+		if (auctionId === null) {
+			admitted = bidOrders.map(({ options }) => options[0]?.bid ?? null);
+		} else {
+			try {
+				admitted = await store.insertCollateralizedBids(
+					config.db,
+					bidOrders.map(({ options }) => options.map(({ bid }) => bid)),
+					minCollateral,
+					collateralRatioBps,
+					(subSolver, revision) => config.validator.cachedBalance?.(subSolver, revision) ?? null,
 				);
-				break;
+			} catch (err) {
+				log?.warn({ err, auctionId }, "failed to commit collateralized bids");
+				admitted = bidOrders.map(() => null);
 			}
 		}
+		bidOrders.forEach(({ order, options }, index) => {
+			const bid = admitted[index];
+			const chosen = bid && options.find((option) => option.bid === bid);
+			if (!chosen) return;
+			const { candidate } = chosen.bid;
+			solutions.push(chosen.solution);
+			selectedCandidateIds.push(candidate.id);
+			selectedOrderUids.add(order.uid.toLowerCase());
+			log?.info(
+				{
+					proposalId: candidate.id,
+					orderUid: order.uid,
+					subSolver: candidate.subSolver,
+					sellToken: candidate.sellToken,
+					buyToken: candidate.buyToken,
+					quoteBuyAmount: candidate.quoteBuyAmount.toString(),
+					gasLimit: candidate.gasLimit.toString(),
+				},
+				"solution included",
+			);
+		});
 
 		// Flush snapshot candidates for real auctions:
 		// - Selected candidates: remove from store (now in proposals table as submitted)

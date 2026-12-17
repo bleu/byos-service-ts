@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { config as dotenvConfig } from "dotenv";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 /**
  * Parse a .env file and return its values without mutating process.env.
@@ -89,7 +89,8 @@ export default defineConfig({
 				test: {
 					name: "e2e",
 					root: "tests/e2e",
-					exclude: ["src/helpers/__tests__/**/*.test.ts"],
+					// Extending, not replacing, the defaults keeps node_modules out of the e2e run.
+					exclude: [...configDefaults.exclude, "src/helpers/__tests__/**/*.test.ts"],
 					include: ["**/*.test.ts"],
 					testTimeout: 120_000,
 					hookTimeout: 60_000,

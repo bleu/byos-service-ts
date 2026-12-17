@@ -10,7 +10,9 @@ import {
 	fundToken,
 } from "./orderbook.js";
 
-const SEED_ESCROW = 2_000_000_000_000_000_000n;
+/** Anvil reports `finalized` this many blocks behind latest. BYOS only uses a
+ * Trampoline whose code is present at the finalized block. */
+const ANVIL_FINALITY_DEPTH = 64;
 // Read-only preflight floors leave room for a full order and a subsequent run.
 // Seeding uses larger per-fixture targets.
 const REQUIRED_USDC = 2_000_000_000n;
@@ -64,20 +66,26 @@ async function readPrerequisites(fixture: E2eFixture) {
 	};
 }
 
-/** Real transactions, once at stack startup; existing funds are only topped up. */
+/**
+ * Real transactions, once at stack startup; existing funds are only topped up.
+ * Returns whether this call deployed the sub-solver's Trampoline.
+ */
 export async function seedE2ePrerequisites(
 	fixture: E2eFixture = E2E_FIXTURES.standard,
-): Promise<void> {
+): Promise<boolean> {
 	const state = await readPrerequisites(fixture);
 	const traderWallet = fixtureWallet(fixture.trader);
-	if (state.escrow < SEED_ESCROW)
+	const deployedTrampoline = !state.trampolineCode || state.trampolineCode === "0x";
+	if (state.escrow < fixture.seedEscrow)
 		await depositToEscrow(
 			deployerWallet,
 			publicClient,
 			fixture.subSolver.address,
-			SEED_ESCROW - state.escrow,
+			fixture.seedEscrow - state.escrow,
 		);
-	if (!state.trampolineCode || state.trampolineCode === "0x")
+	// A deposit also deploys the Trampoline, so check the chain again.
+	const code = await publicClient.getCode({ address: state.trampoline });
+	if (!code || code === "0x")
 		await ensureTrampolineDeployed(deployerWallet, publicClient, fixture.subSolver.address);
 	if (state.usdc < fixture.seedUsdc)
 		await fundToken(
@@ -100,6 +108,7 @@ export async function seedE2ePrerequisites(
 	if (!fixture.permitOnly && state.wethAllowance < fixture.seedWeth)
 		await approveVaultRelayer(traderWallet, publicClient, CONTRACTS.weth);
 	await assertE2ePrerequisites(fixture);
+	return deployedTrampoline;
 }
 
 /** Read-only preflight; never add transactions to the measured test setup. */
@@ -129,6 +138,7 @@ export async function assertE2ePrerequisites(
 
 /** Seed all stable identities before any test starts. No shared chain resets. */
 export async function seedAllE2ePrerequisites(): Promise<void> {
+	let deployedTrampoline = false;
 	for (const [name, fixture] of Object.entries(E2E_FIXTURES)) {
 		const balance = await publicClient.getBalance({ address: fixture.trader.address });
 		if (balance < 10n ** 18n)
@@ -136,7 +146,16 @@ export async function seedAllE2ePrerequisites(): Promise<void> {
 				method: "anvil_setBalance" as "eth_chainId",
 				params: [fixture.trader.address, "0x8ac7230489e80000"] as never,
 			});
-		await seedE2ePrerequisites(fixture);
+		if (await seedE2ePrerequisites(fixture)) deployedTrampoline = true;
 		console.log(`[e2e-seed] ${name} ready`);
+	}
+	// New Trampolines are only usable once finalized; mine past that depth now
+	// rather than making the first tests wait for it.
+	if (deployedTrampoline) {
+		await publicClient.request({
+			method: "anvil_mine" as "eth_chainId",
+			params: [`0x${ANVIL_FINALITY_DEPTH.toString(16)}`] as never,
+		});
+		console.log(`[e2e-seed] mined ${ANVIL_FINALITY_DEPTH} blocks to finalize new Trampolines`);
 	}
 }

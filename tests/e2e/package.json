@@ -6,6 +6,7 @@
 	"devDependencies": {
 		"@byos/common": "workspace:*",
 		"@types/node": "^22.0.0",
+		"postgres": "^3.4.0",
 		"typescript": "^5.8.0",
 		"viem": "^2.0.0",
 		"vitest": "^3.0.0"
