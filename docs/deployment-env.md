@@ -1,3 +1,10 @@
+> Production and the existing chain environments are managed in `bleu/bleu-infra`.
+> Merge into `main` to publish the checked service/admin pair and promote all six
+> Kubernetes environments. The Compose commands below are retained for local use
+> and recovery; `deploy.json` has no active remote projects. Do not re-add a
+> migrated environment without stopping its Kubernetes writers and reconciling
+> PostgreSQL, Redis and on-chain operations.
+
 # Deployment environments
 
 `deploy.json` declares stable logical project names and active services. It uses
@@ -222,77 +229,29 @@ needed for this change.
 
 ## Automatic releases
 
-`.github/workflows/deploy.yml` calls the existing lint/test workflows after a push
-to `main`. Only after both succeed does the deployment job read environment
-secrets from `byos-deploy` and invoke the shared release command with `github.sha`.
-Configure `HETZNER_SSH_PRIVATE_KEY`, `DEPLOY_HOST`, and `DEPLOY_USER` there.
-`DEPLOY_HOST` must contain the Generic's Tailscale address, not its public address. The
-SSH key must authorize the `bleu` account on Hetzner; the machine separately needs
-a read-only GitHub deploy key to fetch repository commits. Keep required reviewers
-and wait timers disabled. Allow `main` and `dev` in the environment's deployment
-branch policy.
+`.github/workflows/deploy.yml` runs lint and tests after a merge into `main`,
+then calls `publish-kubernetes.yml`. The runner builds native ARM64 service and
+admin images, checks entrypoints, and audits vulnerabilities and secrets before
+publishing the exact checked images. No build or SSH deployment runs on Hetzner.
 
-Configure the shared identity in the
-[Tailscale trust credentials settings](https://login.tailscale.com/admin/settings/trust-credentials)
-with these values:
+The shared GitHub App proposes both immutable digests in one `bleu/bleu-infra`
+release PR. The infra promoter validates provenance, exact paths and checks;
+Argo CD applies the approved pair to all six environments. There is no separate
+homologation gate. Chain-specific settings and credentials stay in their own
+namespaces. Updating the image pair does not change access, Secrets or runtime
+activation settings.
 
-- Issuer: `https://token.actions.githubusercontent.com`.
-- Subject: the exact value returned by the command below. The repository uses
-  GitHub's immutable subject prefix; a name-only subject will not match its tokens.
-- Scope: `auth_keys`, restricted to `tag:ci-bleu`.
-- Custom claim rule: `ref` matches `refs/heads/*`. Use the GitHub environment's
-  deployment branch policy to restrict this shared identity to `main` and `dev`.
-- Copy the generated Client ID and audience into the GitHub environment
-  `byos-deploy` **variables** `TAILSCALE_CLIENT_ID` and `TAILSCALE_AUDIENCE`.
-  These identifiers are not secrets. No OAuth secret or reusable auth key is needed.
+Keep `BYOS_AVAX_STAGING_AUTO_PROMOTION_ENABLED=true` in this repository and
+`bleu/bleu-infra`. The name is historical: all six Applications consume the same
+approved release file. `INFRA_APP_ID` and the organization secret
+`INFRA_APP_PRIVATE_KEY` reuse the existing `bleu-infra-release` App. New apps do
+not need a new private key. The source repository needs access to the shared
+organization secret; production promotion uses the separate infra merge App.
 
-Retrieve the subject from GitHub instead of constructing it from repository names:
-
-```bash
-gh api repos/bleu/byos-service-ts/actions/oidc/customization/sub \
-  --jq '.sub_claim_prefix + ":environment:byos-deploy"'
-```
-
-The deploy job alone gets `id-token: write`. The pinned Tailscale action joins the
-runner as an ephemeral device and removes it during cleanup. Existing tailnet policy
-allows `tag:ci-bleu` to reach SSH on `tag:bleu-shared`; do not assign the broader
-`tag:bleu-shared` identity to the runner. See the
-[official federation guide](https://tailscale.com/docs/features/workload-identity-federation).
-Missing identity variables fail before SSH with a configuration error.
-
-Both production and staging deploy automatically. `.github/ssh_known_hosts` pins the
-Generic's ED25519 host key under the `bleu-generic-deploy` alias, verified through
-the existing trusted SSH connection. The runner maps the secret deployment host to
-this alias in its private SSH configuration; no host address is committed.
-When replacing the server, verify its new host key through a trusted channel before
-updating this file; do not disable host key checks or discover the key at deploy time.
-The workflow checks a fresh private SSH session before invoking the release command.
-Builds remain on Hetzner.
-Lint/test concurrency groups use distinct prefixes and cancel only PR checks,
-so called deployment gates cannot cancel each other. GitHub serializes deployment
-workflow runs and the server lock also coordinates manual callers. GitHub may
-replace queued pending runs when many pushes arrive; each run that executes still
-deploys only its own tested SHA. There is no production approval gate or rollback.
-
-Merge the Compose/manifest PR first and the server-command PR second. Verify a
-manual build and deployment with the actual env files before merging the CI PR,
-whose merge enables automatic deployment. The test workflow also exercises helper
-regressions and both synthetic build contexts without production secrets.
-
-
-### Deploy staging from dev
-
-`.github/workflows/deploy-staging.yml` verifies each pushed `dev` revision against
-its merged PR, then runs lint and tests before releasing that SHA. Both workflows
-use the same `byos-deploy` environment, SSH credentials, and Tailscale identity. The
-`--staging` release under the shared host lock deploys manifest projects whose
-names contain `staging`, currently BNB, Avalanche, and Base. It uses the same
-cross-project preflight and leaves production projects and removal reconciliation
-to full-manifest releases.
-
-Before enabling staging deploys, verify that `byos-deploy` allows `dev` as well
-as `main` and that the Tailscale identity accepts `refs/heads/dev`. An existing
-`ref = refs/heads/main` rule needs the shared configuration above.
+The retired Compose workflows no longer run from `main` or `dev`. Their old
+SSH/Tailscale credentials are not used by this release path. Manual publication
+on `main` is available through `Publish Kubernetes images`; leave `propose=false`
+to build and audit a candidate without promoting it.
 
 ## Avalanche deployment preparation
 
@@ -421,32 +380,22 @@ After syncing envs and building the intended revision, run `pnpm check-ports`,
 then `pnpm deploy base-staging`. Verify health, sidecar chain/router metadata,
 proposal acceptance and driver notifications before promoting Base production.
 
-## Avalanche staging on Kubernetes
+## Kubernetes environments
 
-The main-branch workflow can publish and promote a pair of ARM64 images for
-Avalanche staging. It reuses the lint and test jobs from the Compose workflow.
-Every image is checked locally on the runner and scanned before publication.
-The release proposal updates both immutable digests in one
-`bleu/bleu-infra` pull request.
+| Namespace | Components beyond PostgreSQL and Redis |
+| --- | --- |
+| `byos-avax-staging` | BYOS, admin, Binance subsolver |
+| `byos-avax-prod` | BYOS, admin, Binance subsolver |
+| `byos-base-staging` | BYOS, admin, Binance subsolver, Fynd and Fynd subsolver |
+| `byos-base-prod` | BYOS, admin, Binance subsolver, Fynd and Fynd subsolver |
+| `byos-bnb-staging` | BYOS, admin, Binance subsolver, Fynd and Fynd subsolver |
+| `byos-bnb-prod` | BYOS, admin, Binance subsolver, Fynd and Fynd subsolver |
 
-Keep `BYOS_AVAX_STAGING_AUTO_PROMOTION_ENABLED` unset until Avalanche staging
-has completed its cutover, the Kubernetes runtime is active in Argo CD and
-`avax-staging` has been removed from the Compose deployment manifest. Then
-enable the variable in this repository and in `bleu/bleu-infra`. Configure
-`INFRA_APP_ID` and give this repository access to the existing organization
-secret `INFRA_APP_PRIVATE_KEY`.
+See [the migration record](https://github.com/bleu/bleu-infra/blob/main/docs/byos/DISCOVERY.md)
+for the cutover evidence and rollback limits. PostgreSQL and Redis must remain
+shared by every active writer of an environment. A pre-migration Compose volume
+is a recovery snapshot, not a synchronized standby.
 
-To publish a candidate without a release proposal, manually run
-`Publish Kubernetes images` on `main` with `propose` disabled. After cutover,
-enable `propose` to exercise the full release pipeline from a manual run.
-
-## Avalanche staging no Kubernetes
-
-O ambiente `avax-staging` é gerido pelo `bleu-infra`. Não o recoloque em
-`deploy.json` sem congelar o runtime Kubernetes e reconciliar os dados.
-Os dois bancos não podem ter escritores ativos em infraestruturas separadas.
-
-Os demais cinco ambientes continuam no Compose. A retirada de um ambiente
-do manifesto faz o reconciliador remover seus contêineres e preservar volumes.
-O pipeline publica o par de imagens ARM64 e propõe seus digests no bleu-infra
-quando `BYOS_AVAX_STAGING_AUTO_PROMOTION_ENABLED=true`.
+Use the Tailscale-based app access setup in `bleu-infra` for the permissions
+declared for your identity. A tunnel does not provide database credentials.
+Runtime exec is restricted because solver containers carry signing keys.

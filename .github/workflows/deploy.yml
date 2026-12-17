@@ -17,19 +17,6 @@ jobs:
   test:
     uses: ./.github/workflows/test.yml
 
-  deploy:
-    needs: [lint, test]
-    uses: ./.github/workflows/deploy-hetzner.yml
-    permissions:
-      contents: read
-      id-token: write
-    with:
-      scope: --all
-    secrets:
-      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-      HETZNER_SSH_PRIVATE_KEY: ${{ secrets.HETZNER_SSH_PRIVATE_KEY }}
-
   publish-kubernetes:
     needs: [lint, test]
     if: vars.BYOS_AVAX_STAGING_AUTO_PROMOTION_ENABLED == 'true'
