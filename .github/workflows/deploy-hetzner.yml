@@ -6,6 +6,13 @@ on:
       scope:
         type: string
         required: true
+    secrets:
+      DEPLOY_HOST:
+        required: true
+      DEPLOY_USER:
+        required: true
+      HETZNER_SSH_PRIVATE_KEY:
+        required: true
 
 jobs:
   deploy:
@@ -46,9 +53,9 @@ jobs:
           HETZNER_SSH_PRIVATE_KEY: ${{ secrets.HETZNER_SSH_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          test -n "$DEPLOY_HOST"
-          test -n "$DEPLOY_USER"
-          test -n "$HETZNER_SSH_PRIVATE_KEY"
+          : "${DEPLOY_HOST:?Configure DEPLOY_HOST in the byos-deploy environment}"
+          : "${DEPLOY_USER:?Configure DEPLOY_USER in the byos-deploy environment}"
+          : "${HETZNER_SSH_PRIVATE_KEY:?Configure HETZNER_SSH_PRIVATE_KEY in the byos-deploy environment}"
           install -d -m 700 ~/.ssh
           printf '%s\n' "$HETZNER_SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
