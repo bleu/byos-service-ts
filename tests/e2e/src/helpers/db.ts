@@ -11,30 +11,18 @@ export function closeDb(): Promise<void> {
 	return sql.end();
 }
 
-export interface DebitOperationRow {
+interface DebitOperationRow {
 	id: string;
-	sourceKind: string;
-	sourceId: string;
 	amount: string;
 	status: string;
 	collectedAmount: string | null;
 	shortfall: string | null;
-	transactionHash: string | null;
-}
-
-/** Debit operations for one sub-solver, oldest first. */
-export async function debitOperations(subSolver: Address): Promise<DebitOperationRow[]> {
-	return sql<DebitOperationRow[]>`
-		SELECT id::text, source_kind AS "sourceKind", source_id AS "sourceId", amount, status,
-		       collected_amount AS "collectedAmount", shortfall, transaction_hash AS "transactionHash"
-		FROM debit_operations WHERE sub_solver = ${subSolver.toLowerCase()} ORDER BY id`;
 }
 
 /** The debit operation that broadcast a transaction. */
 export async function debitOperationByHash(hash: string): Promise<DebitOperationRow | undefined> {
 	const [row] = await sql<DebitOperationRow[]>`
-		SELECT id::text, source_kind AS "sourceKind", source_id AS "sourceId", amount, status,
-		       collected_amount AS "collectedAmount", shortfall, transaction_hash AS "transactionHash"
+		SELECT id::text, amount, status, collected_amount AS "collectedAmount", shortfall
 		FROM debit_operations WHERE lower(transaction_hash) = ${hash.toLowerCase()}`;
 	return row;
 }
@@ -60,19 +48,16 @@ export async function settlementPenaltyCap(proposalId: number): Promise<bigint> 
 	return BigInt(row.cap);
 }
 
-export interface EscrowIncidentRow {
-	id: string;
+interface EscrowIncidentRow {
 	kind: string;
 	status: string;
 	operationId: string;
-	pauseOperationId: string | null;
 }
 
 /** Escrow incidents for one sub-solver, oldest first. */
 export async function escrowIncidents(subSolver: Address): Promise<EscrowIncidentRow[]> {
 	return sql<EscrowIncidentRow[]>`
-		SELECT id::text, kind, status, operation_id::text AS "operationId",
-		       pause_operation_id::text AS "pauseOperationId"
+		SELECT kind, status, operation_id::text AS "operationId"
 		FROM escrow_incidents WHERE sub_solver = ${subSolver.toLowerCase()} ORDER BY id`;
 }
 

@@ -38,7 +38,7 @@ This command does two things:
 1. It bakes the BYOS contracts (Escrow + TrampolineFactory) into the Anvil state.
 2. It starts all Docker containers and waits until they are healthy.
 
-The script writes the contract addresses to `.env.e2e`. The BYOS service and the test helpers read addresses from this file. You do not need to update addresses manually.
+The script writes the contract addresses to `.env.e2e` for BYOS and the tests. It also seeds the fixture accounts and finalizes their Trampolines.
 
 ### Run the tests
 
@@ -71,7 +71,7 @@ The e2e stack uses two Docker Compose files:
 | File | Purpose |
 |------|---------|
 | `offline-mode/docker-compose.yml` | Base CoW Protocol stack (chain, orderbook, autopilot, driver) |
-| `docker-compose.e2e.yml` | BYOS overlay (byos-ts, byos-db, byos-redis, driver config) |
+| `docker-compose.e2e.yml` | BYOS overlay (byos-ts, byos-db, byos-redis, driver config, and the block ticker used after tests resume automining) |
 
 The `scripts/e2e-stack.sh` script combines these two files into one stack.
 
@@ -84,9 +84,10 @@ The deploy script (`offline-mode/scripts/byos/deploy-byos-contracts.sh`) does th
 3. It deploys the Escrow contract through the CREATE2 factory.
 4. The Escrow constructor deploys the TrampolineFactory automatically.
 5. It whitelists the BYOS solver in GPv2Authenticator.
-6. It dumps the updated state back to `anvil-state.json`.
+6. It installs EthFlow with its WETH allowance when needed.
+7. It dumps the updated state back to `anvil-state.json` when the bake changes it.
 
-The Escrow bytecode comes from `offline-mode/scripts/byos/artifacts/Escrow.json`. This artifact is built from the [byos-contracts](https://github.com/bleu/byos-contracts) repository.
+The stack wrapper copies the pinned `tests/onchain/artifacts/Escrow.json` into the offline-mode bake directory. The artifact includes the Escrow, TrampolineFactory, and Trampoline bytecode.
 
 ### Address management
 
@@ -119,28 +120,7 @@ All accounts come from the standard Anvil mnemonic: `test test test test test te
 
 Do these steps when the Solidity contracts change:
 
-1. Build the contracts in the `byos-contracts` repository:
-   ```bash
-   cd ../byos-contracts
-   forge build
-   ```
-
-2. Copy the artifact:
-   ```bash
-   node -e "
-     const fs = require('fs');
-     const forge = JSON.parse(fs.readFileSync('../byos-contracts/out/Escrow.sol/Escrow.json','utf8'));
-     const artifact = { abi: forge.abi, bytecode: forge.bytecode };
-     fs.writeFileSync('offline-mode/scripts/byos/artifacts/Escrow.json', JSON.stringify(artifact, null, '\t') + '\n');
-   "
-   ```
-
-3. Reset the stack:
-   ```bash
-   pnpm e2e:down && pnpm e2e:up
-   ```
-
-The script re-bakes the state and updates `.env.e2e` with the new addresses. No manual address edits are necessary.
+Run `pnpm sync:contracts /path/to/byos-contracts` with the intended contract checkout and rebuild the E2E stack. See [ADR-0014](adr/0014-contract-artifact-provenance.md) for the pinned artifact workflow.
 
 ## How to add a new test
 
@@ -149,10 +129,10 @@ The script re-bakes the state and updates `.env.e2e` with the new addresses. No 
    - `config.ts` — contract addresses, account keys, RPC URLs
    - `orderbook.ts` — sign orders, fund tokens, poll for execution
    - `byos.ts` — sign and submit proposals, poll for status
-   - `chain.ts` — snapshot and revert chain state
+   - `mining.ts` — open a fresh auction or control settlement transaction ordering
 3. Run `pnpm test:e2e` to verify.
 
-Each test should take a chain snapshot in `beforeAll` and revert it in `afterAll`. This keeps the chain state clean between tests.
+Test files run serially against one shared chain and persistent off-chain state. Use the seeded identities, cancel open test orders and proposals, and restore any global Escrow settings you changed. Chain snapshots would leave the orderbook, driver, and BYOS out of sync. Use `pnpm e2e:seed` to refill fixtures between runs.
 
 ## Troubleshooting
 

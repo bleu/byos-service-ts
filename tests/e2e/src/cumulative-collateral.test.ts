@@ -16,16 +16,16 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	cancelProposals,
+	collectSubmissions,
 	getProposal,
-	signAndSubmitProposal,
-	waitForProposalStatus,
+	submitProposalInAuction,
 } from "./helpers/byos.js";
-import { CONFIG, CONTRACTS } from "./helpers/config.js";
+import { CONTRACTS } from "./helpers/config.js";
 import { closeDb, proposalAuctionId } from "./helpers/db.js";
 import { effectiveBalance } from "./helpers/escrow.js";
 import { exactProposal, placeSellOrder, quote, restoreFixtureTokens } from "./helpers/financial.js";
 import { CAPPED_ESCROW, E2E_FIXTURES, fixtureWallet } from "./helpers/fixtures.js";
-import { mine, pauseMining, resumeMining } from "./helpers/mining.js";
+import { inFreshAuction } from "./helpers/mining.js";
 import { cancelOrders } from "./helpers/orderbook.js";
 import { assertE2ePrerequisites } from "./helpers/prerequisites.js";
 import { createTimingLog } from "./helpers/timing.js";
@@ -52,24 +52,11 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-	await resumeMining();
 	await cancelProposals(cappedWallet, cappedProposals);
 	await cancelProposals(fallbackWallet, fallbackProposals);
 	await cancelOrders(fixtureWallet(CAPPED.trader), orders);
 	await closeDb();
 });
-
-async function waitForAuctionWith(uids: string[], maxWaitMs = 30_000): Promise<number> {
-	const deadline = Date.now() + maxWaitMs;
-	while (Date.now() < deadline) {
-		const response = await fetch(`${CONFIG.orderbookUrl}/api/v1/auction`);
-		const auction = (await response.json()) as { id: number; orders: { uid: string }[] };
-		const present = new Set(auction.orders.map((order) => order.uid.toLowerCase()));
-		if (uids.every((uid) => present.has(uid.toLowerCase()))) return auction.id;
-		await new Promise((resolve) => setTimeout(resolve, 250));
-	}
-	throw new Error(`Orders ${uids.join(", ")} did not share an auction within ${maxWaitMs}ms`);
-}
 
 async function waitForOutcome(wallet: typeof cappedWallet, id: number, maxWaitMs = 60_000) {
 	const deadline = Date.now() + maxWaitMs;
@@ -94,103 +81,85 @@ describe("cumulative collateral at /solve", () => {
 			CONTRACTS.weth,
 			USDC_SELL,
 		);
+		orders.push(usdcOrder);
 		const wethOrder = await placeSellOrder(
 			CAPPED.trader,
 			CONTRACTS.weth,
 			CONTRACTS.usdc,
 			WETH_SELL,
 		);
-		orders.push(usdcOrder, wethOrder);
-		const auctionId = await waitForAuctionWith([usdcOrder, wethOrder]);
-		timing(`both orders in auction ${auctionId}; pausing mining`);
+		orders.push(wethOrder);
 
 		const routes = [
 			{ uid: usdcOrder, sell: CONTRACTS.usdc, buy: CONTRACTS.weth, amount: USDC_SELL },
 			{ uid: wethOrder, sell: CONTRACTS.weth, buy: CONTRACTS.usdc, amount: WETH_SELL },
 		];
-		let ids: { capped: number; fallback: number; uid: string }[];
-		await pauseMining();
-		try {
-			ids = await Promise.all(
-				routes.map(async (route) => {
-					const best = await quote(route.sell, route.buy, route.amount);
-					const worse = (best * 9995n) / 10000n;
-					const [capped, fallback] = await Promise.all([
-						signAndSubmitProposal(
-							exactProposal(
-								CAPPED.subSolver,
-								route.uid,
-								route.sell,
-								route.buy,
-								route.amount,
-								best,
-								GAS_LIMIT,
-							),
-						),
-						signAndSubmitProposal(
-							exactProposal(
-								FALLBACK.subSolver,
-								route.uid,
-								route.sell,
-								route.buy,
-								route.amount,
-								worse,
-								GAS_LIMIT,
-							),
-						),
-					]);
-					cappedProposals.push(capped.id);
-					fallbackProposals.push(fallback.id);
-					return { capped: capped.id, fallback: fallback.id, uid: route.uid };
-				}),
-			);
-			timing(`admitted ${JSON.stringify(ids)}; resuming mining`);
-		} finally {
-			await resumeMining();
-		}
-		await mine();
-
-		const outcomes = await Promise.all(
-			ids.map(async (pair) => ({
-				uid: pair.uid,
-				capped: { id: pair.capped, ...(await waitForOutcome(cappedWallet, pair.capped)) },
-				fallback: { id: pair.fallback, ...(await waitForOutcome(fallbackWallet, pair.fallback)) },
+		const quotes = await Promise.all(
+			routes.map(async (route) => ({
+				...route,
+				best: await quote(route.sell, route.buy, route.amount),
 			})),
 		);
-		timing(`outcomes ${JSON.stringify(outcomes.map((o) => [o.capped.status, o.fallback.status]))}`);
-
-		// X is bid exactly once; Y takes the order X could not cover.
-		const cappedWins = outcomes.filter((o) => BID_OR_LATER.includes(o.capped.status));
-		const cappedLosses = outcomes.filter((o) => !BID_OR_LATER.includes(o.capped.status));
-		expect(cappedWins).toHaveLength(1);
-		expect(cappedLosses).toHaveLength(1);
-		const [won] = cappedWins;
-		const [fellBack] = cappedLosses;
-		if (!won || !fellBack) throw new Error("unreachable");
-
-		expect(won.fallback).toMatchObject({ status: "rejected", rejectionReason: "SubsolverOutbid" });
-		expect(fellBack.capped).toMatchObject({
-			status: "rejected",
-			rejectionReason: "SubsolverOutbid",
-		});
-		expect(BID_OR_LATER).toContain(fellBack.fallback.status);
-
-		// All four were admitted for the same auction. Every /solve flushes the
-		// candidates it saw, so a single /solve weighed them together.
-		const auctions = await Promise.all(
-			outcomes.flatMap((o) => [proposalAuctionId(o.capped.id), proposalAuctionId(o.fallback.id)]),
+		const bids = await inFreshAuction(orders, () =>
+			collectSubmissions(
+				quotes.flatMap(({ uid, sell, buy, amount, best }) =>
+					[
+						{ fixture: CAPPED, wallet: cappedWallet, buyAmount: best, cleanup: cappedProposals },
+						{
+							fixture: FALLBACK,
+							wallet: fallbackWallet,
+							buyAmount: (best * 9995n) / 10000n,
+							cleanup: fallbackProposals,
+						},
+					].map(async ({ fixture, wallet, buyAmount, cleanup }) => {
+						const proposal = exactProposal(
+							fixture.subSolver,
+							uid,
+							sell,
+							buy,
+							amount,
+							buyAmount,
+							GAS_LIMIT,
+						);
+						const { id, response } = await submitProposalInAuction(proposal, timing);
+						if (!response.ok) throw new Error(await response.text());
+						return { id, uid, wallet, capped: fixture === CAPPED, cleanup };
+					}),
+				),
+				({ id, cleanup }) => cleanup.push(id),
+			),
 		);
-		expect(new Set(auctions).size).toBe(1);
-		expect(auctions[0]).not.toBeNull();
-		timing(`all four admitted for auction ${auctions[0]}`);
+		const outcomes = await Promise.all(
+			bids.map(async ({ id, uid, wallet, capped }) => ({
+				id,
+				uid,
+				wallet,
+				capped,
+				proposal: await waitForOutcome(wallet, id),
+				auctionId: await proposalAuctionId(id),
+			})),
+		);
+		const auctionIds = new Set(outcomes.map((outcome) => outcome.auctionId));
+		expect(auctionIds.size).toBe(1);
+		expect(auctionIds).not.toContain(null);
 
-		// The driver executes one of the two bids. Let that swap land so later
-		// test files quote an unmoving pool; the other is never executed, and
-		// afterAll cancels its order.
-		await Promise.any([
-			waitForProposalStatus(cappedWallet, won.capped.id, ["settled"], 90_000),
-			waitForProposalStatus(fallbackWallet, fellBack.fallback.id, ["settled"], 90_000),
-		]);
+		const selected = outcomes.filter(({ proposal }) => BID_OR_LATER.includes(proposal.status));
+		expect(selected.map(({ capped }) => capped).sort()).toEqual([false, true]);
+		expect(new Set(selected.map(({ uid }) => uid))).toEqual(new Set(orders));
+		for (const { proposal } of outcomes.filter((outcome) => !selected.includes(outcome))) {
+			expect(proposal).toMatchObject({ status: "rejected", rejectionReason: "SubsolverOutbid" });
+		}
+
+		// Wait for the driver's settlement before another test quotes the pool.
+		await expect
+			.poll(
+				async () =>
+					Promise.all(selected.map(({ wallet, id }) => getProposal(wallet, id))).then((proposals) =>
+						proposals.map((proposal) => proposal.status),
+					),
+				{ timeout: 90_000, interval: 500 },
+			)
+			.toContain("settled");
 		timing("a bid settled");
 	});
 });

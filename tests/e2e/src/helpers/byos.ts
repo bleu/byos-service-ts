@@ -432,7 +432,6 @@ export async function submitProposalBurstUntilSettled(
 	const attempts: (BurstProposal & { id: number })[] = [];
 	const wallets = new Map(assignments.map((a) => [a.subSolverIndex, a.params.walletClient]));
 	const complete = new Map<string, BurstProposal & { id: number }>();
-	const inFlight = new Set<string>();
 	const orderUids = new Set(assignments.map((a) => a.params.orderUid));
 	let latestStatuses = new Map<number, { status: string; rejectionReason?: string }>();
 	let previousAuction: number | undefined;
@@ -454,6 +453,7 @@ export async function submitProposalBurstUntilSettled(
 					for (const proposal of proposals) statuses.set(proposal.id, proposal);
 				}),
 			);
+			const inFlight = new Set<string>();
 			for (const attempt of attempts) {
 				const status = statuses.get(attempt.id);
 				if (status?.status === "executing") inFlight.add(attempt.params.orderUid);
@@ -497,7 +497,9 @@ export async function submitProposalBurstUntilSettled(
 								error.description === "AuctionClosed"
 							)
 								return null;
-							throw new Error(`Burst proposal failed: ${JSON.stringify(error)}`);
+							throw new Error(
+								`Auction ${auction.id}, order ${assignment.params.orderUid}, sub-solver ${assignment.subSolverIndex}: ${JSON.stringify(error)}`,
+							);
 						}
 						return { ...assignment, id: result.id };
 					}),

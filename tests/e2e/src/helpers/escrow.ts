@@ -3,7 +3,6 @@ import { EscrowAbi } from "@byos/common";
 import {
 	type Address,
 	type Hash,
-	type Hex,
 	keccak256,
 	parseAbi,
 	parseAbiItem,
@@ -24,18 +23,13 @@ export const ESCROW_ACTIONS = parseAbi([
 	"function transferCooldownPeriod() view returns (uint256)",
 	"function grantRole(bytes32 role, address account)",
 	"function revokeRole(bytes32 role, address account)",
-	"function hasRole(bytes32 role, address account) view returns (bool)",
-	"function pause()",
 	"function unpause()",
-	"function paused() view returns (bool)",
 	"function balanceOf(address) view returns (uint256)",
 	"event TransferRequested(address indexed _sender, address indexed _recipient, uint256 indexed _id, uint256 _amount)",
 	"error Escrow_EnforcedPause()",
 ]);
 
-const DEBITED = parseAbiItem(
-	"event Debited(address indexed _subSolver, uint256 _amount, uint256 _shortfall, bytes32 _reason)",
-);
+const DEBITED = EscrowAbi.find((item) => item.type === "event" && item.name === "Debited");
 const PAUSED = parseAbiItem("event Paused(address indexed _account)");
 
 export const OPERATOR_ROLE = keccak256(stringToHex("OPERATOR_ROLE"));
@@ -61,17 +55,15 @@ export function rawBalance(subSolver: Address): Promise<bigint> {
 export function escrowPaused(): Promise<boolean> {
 	return publicClient.readContract({
 		address: CONTRACTS.escrow,
-		abi: ESCROW_ACTIONS,
+		abi: EscrowAbi,
 		functionName: "paused",
 	});
 }
 
-export interface Debit {
+interface Debit {
 	amount: bigint;
 	shortfall: bigint;
-	reason: Hex;
 	transactionHash: Hash;
-	blockNumber: bigint;
 }
 
 /** Escrow debits of one sub-solver since a block. */
@@ -79,16 +71,15 @@ export async function debitsSince(subSolver: Address, fromBlock: bigint): Promis
 	const logs = await publicClient.getLogs({
 		address: CONTRACTS.escrow,
 		event: DEBITED,
+		strict: true,
 		args: { _subSolver: subSolver },
 		fromBlock,
 		toBlock: "latest",
 	});
 	return logs.map((log) => ({
-		amount: log.args._amount ?? 0n,
-		shortfall: log.args._shortfall ?? 0n,
-		reason: log.args._reason ?? "0x",
+		amount: log.args._amount,
+		shortfall: log.args._shortfall,
 		transactionHash: log.transactionHash,
-		blockNumber: log.blockNumber,
 	}));
 }
 

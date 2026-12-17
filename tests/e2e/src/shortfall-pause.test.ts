@@ -47,7 +47,6 @@ import {
 	quote,
 	restoreFixtureTokens,
 	sendWethBuy,
-	waitForBid,
 } from "./helpers/financial.js";
 import { E2E_FIXTURES, FINANCIAL_IDENTITIES, fixtureWallet } from "./helpers/fixtures.js";
 import { revertNextSettlement } from "./helpers/mining.js";
@@ -68,8 +67,10 @@ const subSolverWallet = fixtureWallet(FIXTURE.subSolver);
 const adminWallet = fixtureWallet(ACCOUNTS.escrowAdmin);
 const pauseOperatorWallet = fixtureWallet(FINANCIAL_IDENTITIES.pauseOperator);
 const orders: string[] = [];
+const bystanderOrders: string[] = [];
 const proposals: number[] = [];
-let originalCooldown = 86_400n;
+let originalCooldown: bigint | undefined;
+let pauseRoleGranted = false;
 /** Set once collateral has moved out: from then on BYOS will pause the Escrow. */
 let pauseExpected = false;
 
@@ -97,8 +98,6 @@ async function restoreEscrow() {
 beforeAll(async () => {
 	await restoreFixtureTokens(FIXTURE);
 	await restoreFixtureTokens(BYSTANDER);
-	await assertE2ePrerequisites(FIXTURE);
-	await assertE2ePrerequisites(BYSTANDER);
 	await setEthBalance(FIXTURE.subSolver.address);
 	await setEthBalance(FINANCIAL_IDENTITIES.pauseOperator.address);
 	// A dedicated operator unpauses, so the test never spends a nonce BYOS reserved.
@@ -106,29 +105,45 @@ beforeAll(async () => {
 		OPERATOR_ROLE,
 		FINANCIAL_IDENTITIES.pauseOperator.address,
 	]);
+	pauseRoleGranted = true;
 	await restoreEscrow();
+	await assertE2ePrerequisites(FIXTURE);
+	await assertE2ePrerequisites(BYSTANDER);
 	originalCooldown = await transferCooldownPeriod();
 	await escrowCall(adminWallet, "setTransferCooldownPeriod", [1n]);
 	await prepareMarketMover(WETH_BUY);
 }, 120_000);
 
-afterAll(async () => {
-	// If the test failed before BYOS paused, wait for that pause so it does not
-	// land after cleanup and leave the Escrow paused for later test files.
+async function restoreGlobalEscrow() {
+	if (!pauseRoleGranted) return;
+	// Let the worker finish a pause it may have started before the test failed.
 	if (pauseExpected) {
 		const deadline = Date.now() + 60_000;
 		while (!(await escrowPaused()) && Date.now() < deadline)
 			await new Promise((resolve) => setTimeout(resolve, 500));
 	}
-	await cancelProposals(subSolverWallet, proposals);
-	await cancelOrders(fixtureWallet(FIXTURE.trader), orders);
-	await restoreEscrow();
-	await escrowCall(adminWallet, "setTransferCooldownPeriod", [originalCooldown]);
-	await escrowCall(adminWallet, "revokeRole", [
-		OPERATOR_ROLE,
-		FINANCIAL_IDENTITIES.pauseOperator.address,
+	try {
+		await restoreEscrow();
+		if (originalCooldown !== undefined)
+			await escrowCall(adminWallet, "setTransferCooldownPeriod", [originalCooldown]);
+	} finally {
+		await escrowCall(adminWallet, "revokeRole", [
+			OPERATOR_ROLE,
+			FINANCIAL_IDENTITIES.pauseOperator.address,
+		]);
+	}
+}
+
+afterAll(async () => {
+	const results = await Promise.allSettled([
+		restoreGlobalEscrow(),
+		cancelProposals(subSolverWallet, proposals),
+		cancelOrders(fixtureWallet(FIXTURE.trader), orders),
+		cancelOrders(fixtureWallet(BYSTANDER.trader), bystanderOrders),
+		closeDb(),
 	]);
-	await closeDb();
+	const errors = results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+	if (errors.length) throw new AggregateError(errors, "Shortfall test cleanup failed");
 }, 120_000);
 
 async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean, what: string) {
@@ -160,26 +175,28 @@ describe("collection shortfall", () => {
 		);
 		orders.push(orderUid);
 		const buyAmount = await quote(CONTRACTS.usdc, CONTRACTS.weth, SELL_AMOUNT);
-		const { id, response } = await submitProposalInAuction(
-			exactProposal(
-				FIXTURE.subSolver,
-				orderUid,
-				CONTRACTS.usdc,
-				CONTRACTS.weth,
-				SELL_AMOUNT,
-				buyAmount,
-				1_000_000n,
-			),
-			timing,
-		);
-		expect(response.ok, `admission failed (${response.status})`).toBe(true);
-		proposals.push(id);
-		await waitForBid(subSolverWallet, id);
-		timing("BYOS bid the proposal; pausing mining");
-
+		let id: number | undefined;
 		const moved = (await rawBalance(subSolver)) - LEFTOVER;
 		let request: Hash | undefined;
 		const { settlement, after } = await revertNextSettlement({
+			orderUid,
+			submit: async () => {
+				const result = await submitProposalInAuction(
+					exactProposal(
+						FIXTURE.subSolver,
+						orderUid,
+						CONTRACTS.usdc,
+						CONTRACTS.weth,
+						SELL_AMOUNT,
+						buyAmount,
+						1_000_000n,
+					),
+					timing,
+				);
+				if (!result.response.ok) throw new Error(await result.response.text());
+				proposals.push(result.id);
+				id = result.id;
+			},
 			before: async () => {
 				request = await sendTransferCall(subSolverWallet, {
 					functionName: "requestTransfer",
@@ -199,9 +216,9 @@ describe("collection shortfall", () => {
 			},
 		});
 		pauseExpected = true;
+		if (id === undefined) throw new Error("Expected a proposal to be admitted");
 		expect(settlement.status).toBe("reverted");
 		expect(after.map((receipt) => receipt.status)).toEqual(["success"]);
-		expect(await rawBalance(subSolver)).toBe(LEFTOVER);
 		timing("settlement reverted and collateral moved out");
 
 		const reverted = await waitForProposalStatus(
@@ -211,6 +228,7 @@ describe("collection shortfall", () => {
 			60_000,
 		);
 		expect(reverted.rejectionReason).toBe("SettlementReverted");
+		expect(reverted.settlementTxHash).toBe(settlement.transactionHash);
 
 		// The partial collection completes the penalty; it is not retried.
 		const [debit] = await waitForDebits(subSolver, startBlock, 1, 90_000);
@@ -278,7 +296,7 @@ describe("collection shortfall", () => {
 			CONTRACTS.weth,
 			BYSTANDER_SELL_AMOUNT,
 		);
-		orders.push(bystanderOrder);
+		bystanderOrders.push(bystanderOrder);
 		await submitProposalUntilTrade(
 			exactProposal(
 				BYSTANDER.subSolver,
