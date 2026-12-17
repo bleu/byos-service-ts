@@ -60,11 +60,14 @@ EBBO baseline is **not** re-checked at `/solve` time — the ingestion-time chec
 ### `/solve` latency: non-issue by design
 
 Selection uses the escrow balance already cached by validation or auction prefetch.
-It takes a transaction-scoped advisory lock per sub-solver to check cumulative
-exposure and insert the selected proposal together. A missing balance or an
+It runs one transaction per auction: it takes a transaction-scoped advisory
+lock for each sub-solver with a ranked candidate, checks cumulative exposure,
+and inserts the selected proposals together. A missing balance or an
 over-budget candidate allows the next ranked candidate to compete for the same
-order. A database error skips that order. The lock wait is bounded so contention
-cannot hold selection indefinitely. Selection performs no simulation or RPC.
+order. A database error bids nothing for that auction. One transaction keeps
+selection's cost independent of the number of orders, so `/solve` answers
+within the driver's deadline. The lock wait is bounded so contention cannot
+hold selection indefinitely. Selection performs no simulation or RPC.
 
 ## Open questions (not settled, flagged for discussion)
 

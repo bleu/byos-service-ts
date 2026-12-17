@@ -353,6 +353,42 @@ describe("/solve cumulative collateral", () => {
 		expect(await store.getIncludingLog(ctx.db, second.id)).toMatchObject({ status: "rejected" });
 	});
 
+	it("commits every order's bid within the sub-solver's collateral in one /solve", async () => {
+		const uids = ["a1", "a2", "a3", "a4", "a5"].map((byte) => `0x${byte.repeat(56)}`);
+		const subSolver = "0x0000000000000000000000000000000000000096" as Address;
+		const alternate = "0x0000000000000000000000000000000000000097" as Address;
+		const candidates = new CandidateStore();
+		const best = uids.map((orderUid) => sampleCandidate({ orderUid, subSolver }));
+		const fallbacks = uids.map((orderUid) =>
+			sampleCandidate({
+				orderUid,
+				subSolver: alternate,
+				minBuyAmount: 900_000n,
+				quoteBuyAmount: 900_000n,
+			}),
+		);
+		for (const candidate of [...best, ...fallbacks]) candidates.add(candidate);
+		// Each bid reserves floor + 130k gas at a gas price of 1: room for three.
+		const result = await postSolve(
+			createSolveApp(candidates, (address) =>
+				address.toLowerCase() === subSolver ? 3n * (floor + 130_000n) : 10n ** 30n,
+			),
+			{ ...auctionFor(...uids), effectiveGasPrice: "1" },
+		);
+		expect(result.solutions.map((solution) => solution.id)).toEqual([
+			best[0]?.id,
+			best[1]?.id,
+			best[2]?.id,
+			fallbacks[3]?.id,
+			fallbacks[4]?.id,
+		]);
+		expect((await store.fetchInflightDataBySubSolver(ctx.db, subSolver)).proposals).toHaveLength(3);
+		expect(await store.getIncludingLog(ctx.db, best[3]?.id ?? 0)).toMatchObject({
+			status: "rejected",
+			rejectionReason: "SubsolverOutbid",
+		});
+	});
+
 	it("admits only one bid across concurrent /solve requests", async () => {
 		const subSolver = "0x0000000000000000000000000000000000000093" as Address;
 		const results = await Promise.all(
