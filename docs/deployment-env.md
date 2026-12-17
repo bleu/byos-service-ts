@@ -252,7 +252,8 @@ organization secret; production promotion uses the separate infra merge App.
 The retired Compose workflows no longer run from `main` or `dev`. Their old
 SSH/Tailscale credentials are not used by this release path. Manual publication
 on `main` is available through `Publish Kubernetes images`; leave `propose=false`
-to build and audit a candidate without promoting it.
+to build and audit a candidate without promoting it. The `deploy` workflow also
+accepts manual dispatch on `main` to repeat the complete release path.
 
 ## Avalanche deployment preparation
 
