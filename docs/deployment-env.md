@@ -232,7 +232,8 @@ needed for this change.
 `.github/workflows/deploy.yml` runs lint and tests after a merge into `main`,
 then calls `publish-kubernetes.yml`. The runner builds native ARM64 service and
 admin images, checks entrypoints, and audits vulnerabilities and secrets before
-publishing the exact checked images. No build or SSH deployment runs on Hetzner.
+publishing the exact checked images. No build or SSH deployment runs on Hetzner. Standalone lint/test workflows run
+on PRs; the main workflow calls them once, avoiding duplicate push jobs.
 
 The shared GitHub App proposes both immutable digests in one `bleu/bleu-infra`
 release PR. The infra promoter validates provenance, exact paths and checks;
