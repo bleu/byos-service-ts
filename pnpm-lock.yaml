@@ -397,8 +397,8 @@ importers:
         specifier: ^22.0.0
         version: 22.20.1
       drizzle-orm:
-        specifier: ^0.40.0
-        version: 0.40.1(gel@2.2.0)(postgres@3.4.9)
+        specifier: ^0.45.4
+        version: 0.45.4(gel@2.2.0)(postgres@3.4.9)
       pino:
         specifier: ^9.0.0
         version: 9.14.0
