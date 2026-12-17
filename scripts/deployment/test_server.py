@@ -545,7 +545,8 @@ class ComposeResolutionTests(unittest.TestCase):
     def test_avalanche_projects_resolve_without_fynd_files_or_port_settings(self):
         declared = server.manifest(ROOT)
         expected = ["byos", "admin", "binance-subsolver", "postgres", "redis"]
-        for index, project in enumerate(("avax-staging", "avax-prod")):
+        self.assertNotIn("avax-staging", declared)
+        for index, project in enumerate(("avax-prod",)):
             self.assertEqual(declared[project], expected)
             directory = self.root / "env" / project
             directory.mkdir(parents=True)
