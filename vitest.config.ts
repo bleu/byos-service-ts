@@ -44,7 +44,11 @@ export default defineConfig({
 				},
 				test: {
 					name: "unit",
-					include: ["apps/*/src/**/*.test.ts", "packages/*/src/**/*.test.ts"],
+					include: [
+						"apps/*/src/**/*.test.ts",
+						"packages/*/src/**/*.test.ts",
+						"tests/e2e/src/helpers/__tests__/**/*.test.ts",
+					],
 					exclude: ["**/*.db.test.ts", "**/*.redis.test.ts"],
 					env: parseEnv(resolve(".env")),
 				},
@@ -85,7 +89,7 @@ export default defineConfig({
 				test: {
 					name: "e2e",
 					root: "tests/e2e",
-					include: ["**/*.test.ts"],
+					include: ["src/*.test.ts"],
 					testTimeout: 120_000,
 					hookTimeout: 60_000,
 					env: parseEnv(resolve(".env.e2e")),

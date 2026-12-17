@@ -4,22 +4,52 @@ import type { Proposal } from "./proposal.js";
 /** The signed terms a settled proposal's Executed event must carry. */
 export type ExecutedExpectation = Pick<
 	Proposal,
-	"subSolver" | "orderUidHash" | "minBuyAmount" | "quoteBuyAmount"
->;
+	"subSolver" | "orderUidHash" | "minBuyAmount" | "quoteBuyAmount" | "gasLimit"
+> & { trampoline?: Address | null };
+
+/** Amounts emitted by the Escrow for a confirmed debit. */
+export interface DebitCollection {
+	collectedAmount: bigint;
+	shortfall: bigint;
+}
+
+export type DebitOutcome = ({ status: "succeeded" } & DebitCollection) | "reverted" | null;
 
 /** The chain edge the penalty loop drives — Rust's DebitEscrow trait. */
 export interface DebitEscrow {
+	paused?: () => Promise<boolean>;
+	signPause?: (nonce?: number) => Promise<{ rawTransaction: Hex; hash: Hex }>;
+	transactionOutcome?: (hash: Hex) => Promise<"succeeded" | "reverted" | null>;
+	transactionEvidence?: (hash: Hex) => Promise<{
+		transactionHash: Hex;
+		blockNumber: string;
+		blockTimestamp: string;
+		calldata: Hex;
+		from: Address;
+		to: Address | null;
+	}>;
+
 	settlementCost(txHash: Hex): Promise<bigint>;
+	effectiveBalance?: (subSolver: Address) => Promise<bigint>;
+	/** Prepare RPC-dependent transaction fields before durably allocating a nonce. */
+	prepareDebit?: (
+		subSolver: Address,
+		amount: bigint,
+		reason: Hex,
+	) => Promise<(nonce: number) => Promise<{ rawTransaction: Hex; hash: Hex }>>;
+	/** Production operators reserve a nonce durably before signing. */
+	nonceContext?: () => Promise<{ key: string; pendingNonce: number }>;
 	/** Sign without broadcasting. The worker durably records these exact bytes first. */
 	signDebit: (
 		subSolver: Address,
 		amount: bigint,
 		reason: Hex,
+		nonce?: number,
 	) => Promise<{ rawTransaction: Hex; hash: Hex }>;
 	/** Broadcast previously persisted bytes; callers must never construct a replacement transaction. */
 	broadcastSignedDebit: (rawTransaction: Hex) => Promise<Hex>;
 	/** Returns null while the node cannot yet establish an outcome. */
-	debitOutcome: (hash: Hex) => Promise<"succeeded" | "reverted" | null>;
+	debitOutcome: (hash: Hex, expected: { subSolver: Address; reason: Hex }) => Promise<DebitOutcome>;
 	/** Delivered amount from the sub-solver's own Trampoline; any other emitter is ignored. */
 	readExecutedDelta(txHash: Hex, expected: ExecutedExpectation): Promise<bigint>;
 }

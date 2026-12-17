@@ -3,6 +3,11 @@ import { CONTRACTS } from "../config.js";
 import { E2E_FIXTURES } from "../fixtures.js";
 import { assertE2ePrerequisites, seedE2ePrerequisites } from "../prerequisites.js";
 
+vi.hoisted(() => {
+	vi.stubEnv("ESCROW_ADDRESS", `0x${"11".repeat(20)}`);
+	vi.stubEnv("TRAMPOLINE_FACTORY", `0x${"22".repeat(20)}`);
+});
+
 const mocks = vi.hoisted(() => ({
 	readContract: vi.fn(),
 	getCode: vi.fn(),
@@ -29,7 +34,7 @@ let balances: { escrow: bigint; usdc: bigint; weth: bigint; allowance: bigint; c
 beforeEach(() => {
 	vi.resetAllMocks();
 	balances = {
-		escrow: 2n * 10n ** 18n,
+		escrow: E2E_FIXTURES.standard.seedEscrow,
 		usdc: 20_000_000_000n,
 		weth: 3n * 10n ** 18n,
 		allowance: 2n ** 256n - 1n,
@@ -63,6 +68,16 @@ describe("seeded e2e prerequisites", () => {
 		await seedE2ePrerequisites();
 		expectNoTransactions();
 	});
+	it("detects a Trampoline that was deployed before an interrupted seed reached finality", async () => {
+		mocks.getCode.mockImplementation(async ({ blockTag }: { blockTag?: string }) =>
+			blockTag === "finalized" ? "0x" : balances.code,
+		);
+
+		await expect(seedE2ePrerequisites()).resolves.toBe(true);
+		await expect(assertE2ePrerequisites()).rejects.toThrow("finalized Trampoline");
+		expectNoTransactions();
+	});
+
 	it("tops up only missing balances and creates missing approvals and Trampoline", async () => {
 		balances = {
 			escrow: 1n * 10n ** 18n,
@@ -87,7 +102,9 @@ describe("seeded e2e prerequisites", () => {
 			balances.allowance = 2n ** 256n - 1n;
 		});
 		await seedE2ePrerequisites();
-		expect(mocks.depositToEscrow.mock.calls[0]?.[3]).toBe(1n * 10n ** 18n);
+		expect(mocks.depositToEscrow.mock.calls[0]?.[3]).toBe(
+			E2E_FIXTURES.standard.seedEscrow - 10n ** 18n,
+		);
 		expect(mocks.fundToken.mock.calls.map((args) => args[4])).toEqual([
 			19_000_000_000n,
 			2n * 10n ** 18n,

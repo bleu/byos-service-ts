@@ -345,6 +345,9 @@ importers:
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.1
+      postgres:
+        specifier: ^3.4.0
+        version: 3.4.9
       typescript:
         specifier: ^5.8.0
         version: 5.9.3
@@ -393,6 +396,12 @@ importers:
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.1
+      drizzle-orm:
+        specifier: ^0.40.0
+        version: 0.40.1(gel@2.2.0)(postgres@3.4.9)
+      pino:
+        specifier: ^9.0.0
+        version: 9.14.0
       typescript:
         specifier: ^5.8.0
         version: 5.9.3

@@ -6,13 +6,7 @@ export const TrampolineFactoryAbi = [
 		outputs: [{ name: "_trampoline", type: "address" }],
 		stateMutability: "view",
 	},
-	{
-		type: "function",
-		name: "domainSeparator",
-		inputs: [],
-		outputs: [{ name: "_domainSeparator", type: "bytes32" }],
-		stateMutability: "view",
-	},
+
 	{
 		type: "function",
 		name: "ESCROW",

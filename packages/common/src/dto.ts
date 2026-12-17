@@ -50,13 +50,16 @@ export const createProposalRequestSchema = z.object({
 	sellAmount: u256String,
 	minBuyAmount: u256String,
 	quoteBuyAmount: u256String,
+	gasLimit: u256String.refine(
+		(value) => value.length <= 78 && /^\d+$/.test(value) && BigInt(value) > 0n,
+		"gasLimit must be positive",
+	),
 	interactions: z.array(interactionSchema),
 	validUntil: u256String,
 	nonce: u256String,
 	signature: hexString,
-	/** Required when the sub-solver is an EIP-1271 contract signer. Absent for
-	 * EOA sub-solvers (address is recovered from the ECDSA signature). See ADR-0020. */
-	subSolverAddress: addressString.optional(),
+	/** Required to resolve the instance domain before EOA or EIP-1271 verification. */
+	subSolverAddress: addressString,
 });
 
 export type CreateProposalRequest = z.infer<typeof createProposalRequestSchema>;
@@ -195,6 +198,8 @@ export const getProposalResponseSchema = z
 		sellAmount: z.string(),
 		minBuyAmount: z.string(),
 		quoteBuyAmount: z.string(),
+		gasLimit: z.string().nullable(),
+		estimatedGas: z.string().nullable().optional(),
 		validUntil: z.string(),
 		status: statusSchema,
 		rejectionReason: z.string().optional(),

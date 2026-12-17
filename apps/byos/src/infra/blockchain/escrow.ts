@@ -7,7 +7,7 @@ import type { ValidateProposal, Verdict } from "../../domain/validator.js";
 import { logValidationUnavailable } from "../validation-log.js";
 
 export class EscrowValidator implements ValidateProposal {
-	private cache = new Map<string, Promise<bigint>>();
+	private cache = new Map<string, bigint | Promise<bigint>>();
 	private readonly readBalance: (subSolver: Address) => Promise<bigint>;
 	private readonly readBalanceBatch: (addresses: Address[]) => Promise<(bigint | null)[]>;
 
@@ -16,6 +16,7 @@ export class EscrowValidator implements ValidateProposal {
 		escrowAddress: Address,
 		private readonly minCollateral: bigint,
 		private readonly logger?: Logger,
+		private readonly readEpoch?: (subSolver: Address) => Promise<string>,
 	) {
 		this.readBalance = createBatchedEscrowBalanceReader(publicClient, escrowAddress);
 		this.readBalanceBatch = createEscrowBalanceReader(publicClient, escrowAddress);
@@ -23,7 +24,7 @@ export class EscrowValidator implements ValidateProposal {
 
 	/** Clear the balance cache at the start of each auction window. */
 	beginAuction(): void {
-		this.cache.clear();
+		this.cache = new Map();
 	}
 
 	/**
@@ -34,31 +35,45 @@ export class EscrowValidator implements ValidateProposal {
 	async prefetchBalances(addresses: Address[]): Promise<void> {
 		if (addresses.length === 0) return;
 		try {
+			const cache = this.cache;
+			const keys = await Promise.all(
+				addresses.map(
+					async (address) => `${address.toLowerCase()}:${(await this.readEpoch?.(address)) ?? "0"}`,
+				),
+			);
 			const balances = await this.readBalanceBatch(addresses);
-			for (const [i, address] of addresses.entries()) {
+			for (const [i, key] of keys.entries()) {
 				const balance = balances[i];
-				if (balance != null) {
-					const key = address.toLowerCase();
-					this.cache.set(key, Promise.resolve(balance));
-				}
+				if (balance != null && !cache.has(key)) cache.set(key, balance);
 			}
 		} catch {
 			// Best-effort: a failed prefetch just means cache misses on first proposal
 		}
 	}
 
+	cachedBalance(address: Address, revision: string): bigint | null {
+		const balance = this.cache.get(`${address.toLowerCase()}:${revision}`);
+		return typeof balance === "bigint" ? balance : null;
+	}
+
 	/** One authoritative read per address per auction, including concurrent callers. */
 	async getBalance(subSolver: Address): Promise<bigint> {
-		const key = subSolver.toLowerCase();
-		const cached = this.cache.get(key);
+		const cache = this.cache;
+		const key = `${subSolver.toLowerCase()}:${(await this.readEpoch?.(subSolver)) ?? "0"}`;
+		const cached = cache.get(key);
 		if (cached !== undefined) return cached;
 
-		const balance = this.readBalance(subSolver).catch((error: unknown) => {
-			if (this.cache.get(key) === balance) this.cache.delete(key);
-			throw error;
-		});
+		const balance = this.readBalance(subSolver)
+			.then((value) => {
+				if (cache.get(key) === balance) cache.set(key, value);
+				return value;
+			})
+			.catch((error: unknown) => {
+				if (cache.get(key) === balance) cache.delete(key);
+				throw error;
+			});
 
-		this.cache.set(key, balance);
+		cache.set(key, balance);
 		return balance;
 	}
 
@@ -96,8 +111,8 @@ export function createEscrowBalanceReader(
 			contracts: addresses.map((address) => ({
 				address: escrowAddress,
 				abi: EscrowAbi,
-				functionName: "effectiveBalance",
-				args: [address],
+				functionName: "effectiveBalance" as const,
+				args: [address] as const,
 			})),
 			// One request per call to this function, so BALANCE_REFRESH_BATCH_SIZE
 			// is the real batch. viem otherwise re-chunks by encoded calldata

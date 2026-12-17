@@ -2,12 +2,31 @@
 // test a fresh database; this suite shares one, so every test owns a distinct
 // order UID and, where it matters, a distinct auction id.
 import type { Auction, SolveResponse } from "@byos/byos/src/infra/api/types.js";
+import { _setLocalAuctionState } from "@byos/byos/src/infra/auction-state.js";
+import { SimulationValidator } from "@byos/byos/src/infra/blockchain/validator.js";
+import type { PenaltyWorkerConfig } from "@byos/byos/src/infra/jobs/penalty.js";
+import { runRevertDebits } from "@byos/byos/src/infra/jobs/penalty.js";
+import { pendingPenaltyBalance } from "@byos/byos/src/infra/penalty-ledger.js";
 import * as store from "@byos/byos/src/infra/storage.js";
-import { encodeTrampolineInteractions } from "@byos/common";
-import type { Address, Hex } from "viem";
-import { keccak256 } from "viem";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createTestApp, seedCandidate, seedProposal, type TestApp } from "./helpers.js";
+import {
+	encodeTrampolineInteractions,
+	OrderKind,
+	OrderStatus,
+	SigningScheme,
+	TrampolineAbi,
+} from "@byos/common";
+import type { Address, Hex, PublicClient } from "viem";
+import { encodeAbiParameters, encodeEventTopics, keccak256 } from "viem";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+	createTestApp,
+	OTHER_SIGNER_ACCOUNT,
+	SIGNER_ACCOUNT,
+	seedCandidate,
+	seedProposal,
+	signAndSubmitProposal,
+	type TestApp,
+} from "./helpers.js";
 
 let app: TestApp;
 
@@ -98,6 +117,7 @@ async function seedActive(
 		sellAmount,
 		minBuyAmount,
 		quoteBuyAmount: minBuyAmount,
+		gasLimit: 1_000_000n,
 		gasUsed,
 		trampoline: "0x0000000000000000000000000000000000000000" as Address,
 		auctionId,
@@ -235,7 +255,9 @@ describe("/solve economics", () => {
 			sellAmount: 1_000_000_000n,
 			minBuyAmount: 1_000_000_000n,
 			quoteBuyAmount: 1_000_000_000n,
+			gasLimit: 1_000_000n,
 			gasUsed: null,
+			estimatedGas: null,
 			trampoline: "0x0000000000000000000000000000000000000000" as Address,
 		});
 
@@ -326,11 +348,13 @@ describe("/solve economics", () => {
 		await seedProposal(app.ctx.db, {
 			orderUid: u,
 			gasUsed: 200_000n,
+			estimatedGas: 200_000n,
 			trampoline: "0x0000000000000000000000000000000000000000" as Address,
 			status: "submitted",
 			sellAmount: 1_000n,
 			minBuyAmount: 950n,
 			quoteBuyAmount: 950n,
+			gasLimit: 1_000_000n,
 		});
 
 		const auction = auctionJson(u, "sell", "1000", "900", "0");
@@ -351,7 +375,9 @@ describe("/solve economics", () => {
 			sellAmount: 2_000n,
 			minBuyAmount: 1_900n,
 			quoteBuyAmount: 1_900n,
+			gasLimit: 1_000_000n,
 			gasUsed: 200_000n,
+			estimatedGas: 200_000n,
 			trampoline: TRAMPOLINE,
 		});
 
@@ -404,7 +430,9 @@ describe("/solve economics", () => {
 			sellAmount: 1_000n,
 			minBuyAmount: 950n,
 			quoteBuyAmount: 950n,
+			gasLimit: 1_000_000n,
 			gasUsed: 200_000n,
+			estimatedGas: 200_000n,
 			trampoline: TRAMPOLINE,
 			interactions: route,
 			signature,
@@ -427,6 +455,7 @@ describe("/solve economics", () => {
 				sellAmount: 1_000n,
 				minBuyAmount: 950n,
 				quoteBuyAmount: 950n,
+				gasLimit: 1_000_000n,
 				validUntil: 2n ** 40n,
 				nonce: 999n,
 			},
@@ -455,11 +484,297 @@ describe("/solve economics", () => {
 			sellAmount: 1_000n,
 			minBuyAmount: 950n,
 			quoteBuyAmount: 950n,
+			gasLimit: 1_000_000n,
 			gasUsed: 200_000n,
+			estimatedGas: 200_000n,
 			trampoline: null,
 		});
 
 		const { solutions } = await postSolve(auctionJson(u, "sell", "1000", "900", "0"));
 		expect(solutions, "a proposal with no trampoline must not be bid").toHaveLength(0);
 	});
+});
+
+describe("signed execution allowance pricing", () => {
+	it.each(["sell", "buy"] as const)(
+		"prices estimated gas for a %s order while preserving raw driver gas and history",
+		async (kind) => {
+			const orderUid = uid(kind === "sell" ? "91" : "92");
+			const id = await seedCandidate(app, {
+				orderUid,
+				sellAmount: 10_000_000n,
+				minBuyAmount: 10_000_000n,
+				quoteBuyAmount: 10_000_000n,
+				gasUsed: 200_000n,
+				estimatedGas: 1_100_000n,
+			});
+			const { solutions } = await postSolve(
+				auctionJson(orderUid, kind, "12000000", "5000000", "1"),
+			);
+			expect(solutions).toHaveLength(1);
+			expect(solutions[0]?.id).toBe(id);
+			expect(solutions[0]?.trades[0]).toMatchObject({ fee: "1130000" });
+			expect(solutions[0]?.gas).toBe(230_000);
+			expect(await store.get(app.ctx.db, id)).toMatchObject({
+				gasUsed: 200_000n,
+				estimatedGas: 1_100_000n,
+			});
+			const transaction = `0x${"93".repeat(32)}`;
+			const notified = await app.internalApp.request("/notify", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ auctionId: "1", solutionId: id, kind: "success", transaction }),
+			});
+			expect(notified.status).toBe(200);
+			expect(await store.getIncludingLog(app.ctx.db, id)).toMatchObject({
+				status: "settled",
+				gasUsed: 200_000n,
+				estimatedGas: 1_100_000n,
+			});
+		},
+	);
+	it("prefers the tighter allowance when output and raw simulation gas are identical", async () => {
+		const orderUid = uid("94");
+		const base = {
+			orderUid,
+			sellAmount: 10_000_000n,
+			minBuyAmount: 10_000_000n,
+			quoteBuyAmount: 10_000_000n,
+			gasUsed: 200_000n,
+		};
+		const wide = await seedCandidate(app, { ...base, estimatedGas: 1_100_000n });
+		const tight = await seedCandidate(app, { ...base, gasLimit: 110_000n, estimatedGas: 210_000n });
+		const { solutions } = await postSolve(
+			auctionJson(orderUid, "sell", "10000000", "5000000", "1"),
+		);
+		expect(solutions.map((s) => s.id)).toEqual([tight]);
+		expect(solutions[0]?.trades[0]).toMatchObject({ fee: "240000" });
+		expect(await store.getIncludingLog(app.ctx.db, wide)).toMatchObject({
+			gasUsed: 200_000n,
+			estimatedGas: 1_100_000n,
+			status: "rejected",
+		});
+	});
+	it("filters a bid whose allowance-based cut exceeds the user's limit", async () => {
+		const orderUid = uid("95");
+		await seedCandidate(app, {
+			orderUid,
+			sellAmount: 1_000_000n,
+			minBuyAmount: 1_000_000n,
+			quoteBuyAmount: 1_000_000n,
+			gasUsed: 100_000n,
+			estimatedGas: 1_100_000n,
+		});
+		const { solutions } = await postSolve(auctionJson(orderUid, "sell", "1000000", "500000", "1"));
+		expect(solutions).toEqual([]);
+	});
+});
+
+async function gasPolicyApp(balance: () => bigint) {
+	let validator: SimulationValidator;
+	const testApp = await createTestApp({
+		minCollateral: 200_000n,
+		collateralRatioBps: 0n,
+		validator: { validate: (proposal) => validator.validate(proposal), cachedBalance: balance },
+	});
+	const orderUid = uid("a7") as Hex;
+	const amount = 10_000_000n;
+	const sale = { orderUid, sellAmount: amount, minBuyAmount: amount, quoteBuyAmount: amount };
+	const chain = {
+		getCode: async () => "0x6000",
+		getBlockNumber: async () => 1000n,
+		readContract: async () => TRAMPOLINE,
+		request: async () => [
+			{
+				calls: [
+					{
+						status: "0x1",
+						gasUsed: "0x30d40",
+						returnData: "0x",
+						logs: [
+							{
+								address: TRAMPOLINE,
+								topics: encodeEventTopics({
+									abi: TrampolineAbi,
+									eventName: "TokenSwept",
+									args: { _token: BUY_TOKEN },
+								}),
+								data: encodeAbiParameters([{ type: "uint256" }], [amount]),
+							},
+							{
+								address: TRAMPOLINE,
+								topics: encodeEventTopics({
+									abi: TrampolineAbi,
+									eventName: "Executed",
+									args: { _orderUidHash: keccak256(orderUid) },
+								}),
+								data: encodeAbiParameters(
+									[
+										{ type: "uint256" },
+										{ type: "uint256" },
+										{ type: "uint256" },
+										{ type: "uint256" },
+									],
+									[amount, amount, amount, 100_000n],
+								),
+							},
+						],
+					},
+				],
+			},
+		],
+	} as unknown as PublicClient;
+	validator = new SimulationValidator(
+		chain,
+		TRAMPOLINE,
+		TRAMPOLINE,
+		TRAMPOLINE,
+		0n,
+		0n,
+		0n,
+		0n,
+		200_000n,
+		(address) => store.fetchInflightDataBySubSolver(testApp.ctx.db, address),
+		undefined,
+		undefined,
+		async () => balance(),
+	);
+	function setAuction() {
+		_setLocalAuctionState({
+			auctionId: 1,
+			gasPrice: 1n,
+			prices: new Map([
+				[SELL_TOKEN, 10n ** 18n],
+				[BUY_TOKEN, 10n ** 18n],
+			]),
+			orders: new Map([
+				[
+					orderUid,
+					{
+						order: {
+							sellToken: SELL_TOKEN,
+							buyToken: BUY_TOKEN,
+							receiver: SELL_TOKEN,
+							sellAmount: amount,
+							buyAmount: amount / 2n,
+							validTo: 4294967295,
+							appData: `0x${"00".repeat(32)}`,
+							feeAmount: 0n,
+							kind: OrderKind.SELL,
+							partiallyFillable: false,
+							signingScheme: SigningScheme.Eip712,
+							signature: "0x",
+						},
+						preInteractions: [],
+						postInteractions: [],
+						erc20Balances: true,
+						status: OrderStatus.OPEN,
+					},
+				],
+			]),
+		});
+	}
+	return {
+		...testApp,
+		orderUid,
+		submit: async (gasLimit: bigint, signer = SIGNER_ACCOUNT) =>
+			(
+				await signAndSubmitProposal(
+					testApp.publicApp,
+					{ ...sale, gasLimit },
+					{ signer, setAuction },
+				)
+			).response,
+	};
+}
+
+it("persists the submitted allowance and uses it for selection, gas cut and admission", async () => {
+	let balance = 2_000_000n;
+	const fixture = await gasPolicyApp(() => balance);
+	try {
+		const wide = await fixture.submit(1_000_000n);
+		const tight = await fixture.submit(110_000n);
+		expect(wide.status, await wide.clone().text()).toBe(200);
+		expect(tight.status).toBe(200);
+		const { id: tightId } = (await tight.json()) as { id: number };
+		const response = await fixture.internalApp.request("/solve", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(auctionJson(fixture.orderUid, "sell", "10000000", "5000000", "1")),
+		});
+		expect(response.status).toBe(200);
+		const { solutions } = (await response.json()) as SolveResponse;
+		expect(solutions.map((solution) => solution.id)).toEqual([tightId]);
+		expect(solutions[0]?.trades[0]).toMatchObject({ fee: "240000" });
+		expect(solutions[0]?.gas).toBe(230_000);
+		expect(await store.get(fixture.ctx.db, tightId)).toMatchObject({
+			gasLimit: 110_000n,
+			gasUsed: 200_000n,
+			estimatedGas: 210_000n,
+		});
+
+		balance = 240_000n;
+		const blocked = await fixture.submit(1_000_000n, OTHER_SIGNER_ACCOUNT);
+		expect(await blocked.json()).toMatchObject({
+			kind: "ProposalRejected",
+			description: "ExposureCapExceeded",
+		});
+		expect((await fixture.submit(110_000n, OTHER_SIGNER_ACCOUNT)).status).toBe(200);
+	} finally {
+		await fixture.ctx.cleanup();
+	}
+});
+
+it("blocks admission against pending debt before the unchanged Escrow balance is debited", async () => {
+	const fixture = await gasPolicyApp(() => 250_000n);
+	try {
+		const initial = await fixture.submit(110_000n);
+		expect(initial.status, await initial.clone().text()).toBe(200);
+		const transaction: Hex = `0x${"7e".repeat(32)}`;
+		const reverted = await seedProposal(fixture.ctx.db, {
+			orderUid: uid("7e"),
+			subSolver: SIGNER_ACCOUNT.address,
+			status: "settleFailed",
+			rejectionReason: "SettlementReverted",
+			settlementTxHash: transaction,
+			settlementPenaltyCap: 20_000n,
+		});
+		const signDebit = vi.fn<PenaltyWorkerConfig["operator"]["signDebit"]>();
+		await runRevertDebits(
+			{
+				db: fixture.ctx.db,
+				minCollateral: 200_000n,
+				collateralRatioBps: 0n,
+				workerId: "collector",
+				logger: {
+					error: vi.fn(),
+					info: vi.fn(),
+					warn: vi.fn(),
+				} as unknown as PenaltyWorkerConfig["logger"],
+				onAuditEvent: () => {},
+				operator: {
+					settlementCost: async () => 0n,
+					effectiveBalance: async () => 250_000n,
+					readExecutedDelta: async () => 0n,
+					signDebit,
+					broadcastSignedDebit: vi.fn(),
+					debitOutcome: async () => null,
+				},
+			},
+			new Map(),
+		);
+		expect(signDebit).not.toHaveBeenCalled();
+		expect(await store.getIncludingLog(fixture.ctx.db, reverted)).toMatchObject({
+			penaltyTxHash: null,
+		});
+		expect(await pendingPenaltyBalance(fixture.ctx.db, SIGNER_ACCOUNT.address)).toBe(20_000n);
+		const blocked = await fixture.submit(110_000n);
+		expect(await blocked.json()).toMatchObject({
+			kind: "ProposalRejected",
+			description: "ExposureCapExceeded",
+		});
+		expect((await fixture.submit(110_000n, OTHER_SIGNER_ACCOUNT)).status).toBe(200);
+	} finally {
+		await fixture.ctx.cleanup();
+	}
 });

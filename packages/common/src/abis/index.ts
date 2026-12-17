@@ -9,6 +9,7 @@ export {
 export { HooksTrampolineAbi } from "./hooks-trampoline.js";
 export {
 	interactionComponents,
+	LegacyTrampolineExecutedAbi,
 	proposalComponents,
 	TrampolineAbi,
 } from "./trampoline.js";

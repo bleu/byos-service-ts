@@ -9,6 +9,7 @@ contract.
 | Test | Status |
 |------|--------|
 | Chain fixture boots with BYOS contracts | Implemented |
+| ERC-5267 instance fields hash to the deployed DOMAIN_SEPARATOR | Implemented |
 | Sub-solver presignature simulation with real balances and approvals, no user signature | Implemented |
 | Partial fill settlement (50% + 30%) | Implemented |
 | Native-buy payout through trampoline and unwrap (full and partial fills) | Implemented |
@@ -38,13 +39,13 @@ contract.
    [byos-contracts](https://github.com/bleu/byos-contracts)). The HooksTrampoline
    bytecode is in `artifacts/HooksTrampoline.json`.
 
-   Regenerate the Escrow artifact from the contracts submodule pinned by
-   offline-mode when its embedded Trampoline interface changes:
+   `contracts-artifacts.json` records the shared source revision for the Trampoline
+   ABI, signing vectors, and Escrow bytecode. Regenerate them together from a clean
+   contracts checkout so its embedded factory and Trampoline stay consistent:
 
    ```sh
-   forge build --root offline-mode/modules/byos-contracts
-   jq '{abi, bytecode}' offline-mode/modules/byos-contracts/out/Escrow.sol/Escrow.json > tests/onchain/artifacts/Escrow.json
-   pnpm exec biome format --write tests/onchain/artifacts/Escrow.json
+   forge test --root "$BYOS_CONTRACTS_DIR" --match-contract Eip712Vectors
+   pnpm sync:contracts "$BYOS_CONTRACTS_DIR"
    ```
 
 ## Running
@@ -86,20 +87,17 @@ The hooks settlement tests (`it.todo`) need:
 - EIP-2612 permit signing for USDC (to grant vault-relayer allowance via pre-hook)
 - Settlement calldata with pre/post interactions routed through HooksTrampoline
 
-### Binance buy-token sweep (BNB fork)
+### Binance buy-token sweep
 
-This test uses deployed Enso contracts on a disposable Anvil fork, rather than
-loading the offline-mode state. It requires an explicit BNB RPC URL:
+Uses the actual Escrow/factory/Trampoline artifact from contracts PR #50 on disposable
+Anvil state. It checks full-balance delivery (including pre-existing residue), empty
+balances, direct-call rejection, and atomic rollback when the signed floor fails.
+No external execution contracts or live network fork are needed.
 
 ```sh
-RUN_ONCHAIN_TESTS=1 BNB_FORK_RPC_URL=https://bsc-dataseed.bnbchain.org \
-  pnpm test:onchain tests/onchain/src/binance-buy-token-sweep.test.ts
+RUN_ONCHAIN_TESTS=1 ANVIL_STATE_PATH=/absolute/path/to/anvil-state.json \
+  pnpm exec vitest run --project onchain src/binance-buy-token-sweep.test.ts
 ```
-
-The test executes the generated approval, dynamic balance transfer, and
-revocation in one Multicall3 transaction with the same ordinary-CALL semantics
-as the trampoline. It checks nonzero and zero balances, allowance cleanup, and
-rollback on a subsequent failing call. It never broadcasts to BNB mainnet.
 
 Run the focused presignature regression with a local state snapshot:
 
@@ -111,3 +109,29 @@ RUN_ONCHAIN_TESTS=1 ANVIL_STATE_PATH=/absolute/path/to/anvil-state.json \
 It executes through GPv2Settlement and the VaultRelayer, confirms that missing
 approval or balance prevents simulation, and checks that successful measurement
 neither persists a presignature nor consumes the user's balance or allowance.
+
+## Debit collection persistence
+
+`debit-collections.test.ts` runs the production Escrow operator and non-settlement
+penalty worker against a disposable, unforked Anvil instance and an isolated
+Postgres database. It covers partial and zero collection, actual escrow balances,
+financial records, repeated processing, and top-ups after an absorbed shortfall.
+It requires Anvil and Postgres, without the offline-mode state or CoW stack:
+
+```sh
+RUN_ONCHAIN_TESTS=1 pnpm test:onchain tests/onchain/src/debit-collections.test.ts
+```
+
+The separate `artifacts/debit-collections-escrow.json` fixture contains only the
+constructor ABI and creation bytecode needed for deployment. Its `source` field
+records the merged contracts revision. Regenerate it from a clean checkout of
+that revision; the service ABI continues to drive all deposit and debit calls:
+
+```sh
+forge build --root "$BYOS_CONTRACTS_DIR" --skip test --skip script
+contracts_commit=$(git -C "$BYOS_CONTRACTS_DIR" rev-parse HEAD)
+jq --arg commit "$contracts_commit" \
+  '{source: {repository: "https://github.com/bleu/byos-contracts", commit: $commit}, abi: [.abi[] | select(.type == "constructor")], bytecode: .bytecode.object}' \
+  "$BYOS_CONTRACTS_DIR/out/Escrow.sol/Escrow.json" > tests/onchain/artifacts/debit-collections-escrow.json
+pnpm exec biome format --write tests/onchain/artifacts/debit-collections-escrow.json
+```

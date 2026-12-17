@@ -149,6 +149,34 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("admin", state["prod"]["config"]["services"])
         self.assertFalse((self.state / "last-release.json").exists())
 
+    def test_staging_release_changes_only_declared_staging_projects(self):
+        self.write_manifest({
+            "bnb-prod": {"services": ["byos"]},
+            "bnb-staging": {"services": ["byos"]},
+            "staging-base": {"services": ["byos", "admin"]},
+        })
+        self.save({
+            "bnb-prod": config("bnb-prod", ["postgres", "redis", "byos", "admin"]),
+            "removed-staging": config("removed-staging"),
+        })
+        server.atomic_json(self.state / "last-release.json", {"sha": "previous"})
+        saved = server.read_json(self.state / "applied.json")["projects"]
+
+        calls = self.deploy(["--staging"])
+
+        self.assertEqual(
+            [(call.args[0]["name"], call.args[1]) for call in calls.call_args_list],
+            [("byos-bnb-staging", "up"), ("byos-staging-base", "up")],
+        )
+        self.assertIn("admin", calls.call_args.args[2:])
+        projects = server.read_json(self.state / "applied.json")["projects"]
+        self.assertEqual(projects["bnb-prod"], saved["bnb-prod"])
+        self.assertEqual(projects["removed-staging"], saved["removed-staging"])
+        self.assertEqual(projects["staging-base"]["status"], "applied")
+        self.assertEqual(
+            server.read_json(self.state / "last-release.json"), {"sha": "previous"}
+        )
+
     def test_partial_failure_keeps_recovery_state_and_previous_release(self):
         server.atomic_json(self.state / "last-release.json", {"sha": "previous"})
         counter = 0
@@ -947,6 +975,21 @@ Path(sys.argv[1], 'bootstrap-result.json').write_text(json.dumps({'sha': sha, 'a
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             server.read_json(self.state / "bootstrap-result.json")["sha"], self.second
+        )
+
+    def test_staging_release_checks_out_the_explicit_dev_sha(self):
+        self.run_git("-C", str(self.root), "checkout", "--quiet", "-b", "dev")
+        (self.root / "version").write_text("staging")
+        self.run_git("-C", str(self.root), "commit", "--quiet", "-am", "staging")
+        sha = self.run_git("-C", str(self.root), "rev-parse", "HEAD")
+        self.run_git("-C", str(self.root), "push", "--quiet", "origin", "dev")
+
+        result = self.bootstrap("release", sha, "--staging")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            server.read_json(self.state / "bootstrap-result.json"),
+            {"sha": sha, "args": ["release", sha, "--staging"]},
         )
 
     def test_manual_default_resolves_remote_main_once(self):

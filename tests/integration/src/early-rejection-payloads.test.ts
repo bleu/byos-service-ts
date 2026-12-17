@@ -32,6 +32,7 @@ describe("early rejection payload retention", () => {
 				sellAmount: "1000000",
 				minBuyAmount: "990000",
 				quoteBuyAmount: "990000",
+				gasLimit: "1000000",
 				auctionId: 1,
 			});
 			expect(row?.signature).toHaveLength(132);
@@ -75,7 +76,7 @@ describe("early rejection payload retention", () => {
 	);
 
 	it("does not persist a malformed signature", async () => {
-		const app = await createTestApp();
+		const app = await createTestApp({ verifyEip1271: async () => false });
 		try {
 			const { body } = await signAndSubmitProposal(app.publicApp);
 			const response = await app.publicApp.request("/proposals", {

@@ -1,10 +1,15 @@
 import type { RejectionReason, Status } from "@byos/common";
-import { and, desc, eq, inArray, notExists, or, sql } from "drizzle-orm";
-import type { Address, Hex } from "viem";
+import { and, desc, eq, inArray, isNotNull, isNull, notExists, or, sql } from "drizzle-orm";
+import { type Address, type Hex, keccak256, parseTransaction } from "viem";
 import type { Db } from "../db/index.js";
 import {
 	bufferEntries,
+	collateralState,
 	debitOperations,
+	deliveryObservations,
+	escrowIncidents,
+	operatorNonces,
+	penaltyEntries,
 	proposals,
 	proposalsLog,
 	serviceState,
@@ -12,9 +17,13 @@ import {
 	settlementAttempts,
 } from "../db/schema.js";
 import type { AuditEvent } from "../domain/audit.js";
-import { nativeSellValue } from "../domain/collateral.js";
+import { availableCollateral, nativeSellValue, penaltyCap } from "../domain/collateral.js";
+import { bufferDebit, type DebitCollection } from "../domain/penalty.js";
 import type { Proposal, SettlementOutcome } from "../domain/proposal.js";
+import { ESCROW_GAS_ESTIMATION, effectiveGas } from "../domain/scoring.js";
 import type { Candidate } from "./candidate-store.js";
+import { serializeAuditKind } from "./jobs/audit-worker.js";
+import { pendingPenaltyBalance } from "./penalty-ledger.js";
 import {
 	eligibleNonSettlementPenalties,
 	RETRY_RECONCILIATION_REASON,
@@ -74,8 +83,12 @@ export interface DebitOperation {
 	sourceId: string;
 	subSolver: Address;
 	amount: bigint;
+	collectedAmount: bigint | null;
+	shortfall: bigint | null;
 	reason: Hex;
 	status: string;
+	operatorNonce: number | null;
+	attemptCount: number;
 	rawTransaction: Hex | null;
 	transactionHash: Hex | null;
 }
@@ -85,15 +98,19 @@ export type DebitOperationInput = Pick<
 	"sourceKind" | "sourceId" | "subSolver" | "amount" | "reason"
 >;
 
-function rowToDebitOperation(row: typeof debitOperations.$inferSelect): DebitOperation {
+export function rowToDebitOperation(row: typeof debitOperations.$inferSelect): DebitOperation {
 	return {
 		id: row.id,
 		sourceKind: row.sourceKind,
 		sourceId: row.sourceId,
 		subSolver: row.subSolver as Address,
 		amount: BigInt(row.amount),
+		collectedAmount: row.collectedAmount === null ? null : BigInt(row.collectedAmount),
+		shortfall: row.shortfall === null ? null : BigInt(row.shortfall),
 		reason: row.reason as Hex,
 		status: row.status,
+		operatorNonce: row.operatorNonce,
+		attemptCount: row.attemptCount,
 		rawTransaction: (row.rawTransaction as Hex) ?? null,
 		transactionHash: (row.transactionHash as Hex) ?? null,
 	};
@@ -126,11 +143,81 @@ export async function persistSignedDebit(
 	return row !== undefined;
 }
 
-export async function completeDebitOperation(db: Db, id: number, owner: string): Promise<boolean> {
+/** Persist receipt evidence before finalizing its source or emitting financial events. */
+export async function recordDebitCollection(
+	db: Db,
+	id: number,
+	owner: string,
+	collection: DebitCollection,
+): Promise<boolean> {
+	return db.transaction(async (tx) => {
+		const [operation] = await tx
+			.select()
+			.from(debitOperations)
+			.where(eq(debitOperations.id, id))
+			.for("update");
+		if (!operation || operation.leaseOwner !== owner) return false;
+		if (operation.collectedAmount !== null) {
+			if (
+				BigInt(operation.collectedAmount) !== collection.collectedAmount ||
+				BigInt(operation.shortfall ?? "0") !== collection.shortfall
+			)
+				throw new Error("Collection receipt changed; manual reconciliation required");
+			return true;
+		}
+		await tx
+			.update(debitOperations)
+			.set({
+				collectedAmount: collection.collectedAmount.toString(),
+				shortfall: collection.shortfall.toString(),
+				updatedAt: sql`now()`,
+			})
+			.where(eq(debitOperations.id, id));
+		await tx
+			.insert(collateralState)
+			.values({ subSolver: operation.subSolver })
+			.onConflictDoUpdate({
+				target: collateralState.subSolver,
+				set: { revision: sql`${collateralState.revision} + 1`, updatedAt: sql`now()` },
+			});
+		if (collection.shortfall > 0n)
+			await tx
+				.insert(escrowIncidents)
+				.values({
+					operationId: id,
+					kind: "collection_shortfall",
+					subSolver: operation.subSolver,
+					status: "pause_required",
+					details: {
+						requestedAmount: operation.amount,
+						collectedAmount: collection.collectedAmount.toString(),
+						shortfall: collection.shortfall.toString(),
+						transactionHash: operation.transactionHash,
+					},
+				})
+				.onConflictDoNothing();
+		return true;
+	});
+}
+
+export async function completeDebitOperation(
+	db: Pick<Db, "update">,
+	id: number,
+	owner: string,
+	event?: AuditEvent,
+): Promise<boolean> {
 	const [row] = await db
 		.update(debitOperations)
 		.set({
 			status: "completed",
+			...(event
+				? {
+						auditEvent: {
+							occurredAt: event.occurredAt.toISOString(),
+							kind: serializeAuditKind(event.kind),
+						},
+					}
+				: {}),
 			leaseOwner: null,
 			leaseExpiresAt: null,
 			nextRetryAt: null,
@@ -143,7 +230,7 @@ export async function completeDebitOperation(db: Db, id: number, owner: string):
 
 /** Creates exactly one durable operation for a chargeable event. */
 export async function createDebitOperation(
-	db: Db,
+	db: Pick<Db, "insert" | "select">,
 	operation: DebitOperationInput,
 ): Promise<DebitOperation> {
 	await db
@@ -162,6 +249,7 @@ export async function createDebitOperation(
 		.where(
 			and(
 				eq(debitOperations.sourceKind, operation.sourceKind),
+				sql`byos_source_digest(${debitOperations.sourceId}) = byos_source_digest(${operation.sourceId})`,
 				eq(debitOperations.sourceId, operation.sourceId),
 			),
 		);
@@ -187,6 +275,7 @@ export async function claimDebitOperation(
 			and(
 				eq(debitOperations.id, id),
 				inArray(debitOperations.status, ["pending", "broadcasting"]),
+				sql`(${debitOperations.nextRetryAt} IS NULL OR ${debitOperations.nextRetryAt} <= now())`,
 				or(
 					sql`${debitOperations.leaseExpiresAt} IS NULL`,
 					sql`${debitOperations.leaseExpiresAt} < now()`,
@@ -199,24 +288,26 @@ export async function claimDebitOperation(
 
 /** Records a recoverable broadcast/lookup failure against the operation lease. */
 export async function recordDebitFailure(
-	db: Db,
+	db: Pick<Db, "update">,
 	id: number,
 	owner: string,
 	error: string,
-): Promise<void> {
-	await db
+	retryDelaySeconds = 0,
+): Promise<string | undefined> {
+	const [row] = await db
 		.update(debitOperations)
 		.set({
 			attemptCount: sql`${debitOperations.attemptCount} + 1`,
 			lastError: error,
 			status: sql`CASE WHEN ${debitOperations.attemptCount} + 1 >= 10 THEN 'needs_reconciliation' ELSE 'pending' END`,
-			nextRetryAt: sql`CASE WHEN ${debitOperations.attemptCount} + 1 >= 10 THEN NULL ELSE now() END`,
+			nextRetryAt: sql`CASE WHEN ${debitOperations.attemptCount} + 1 >= 10 THEN NULL ELSE now() + make_interval(secs => ${retryDelaySeconds}) END`,
 			leaseOwner: null,
 			leaseExpiresAt: null,
 			updatedAt: sql`now()`,
 		})
 		.where(and(eq(debitOperations.id, id), eq(debitOperations.leaseOwner, owner)))
-		.returning({ attemptCount: debitOperations.attemptCount });
+		.returning({ status: debitOperations.status });
+	return row?.status;
 }
 
 export async function debitOperationStatus(db: Db, id: number): Promise<string | null> {
@@ -227,32 +318,103 @@ export async function debitOperationStatus(db: Db, id: number): Promise<string |
 	return operation?.status ?? null;
 }
 
+function canResumeAttempt(
+	attempt: typeof settlementAttempts.$inferSelect,
+	operation: typeof debitOperations.$inferSelect,
+): boolean {
+	return (
+		attempt.status === "needs_reconciliation" &&
+		attempt.reconciliationReason === RETRY_RECONCILIATION_REASON &&
+		attempt.outcome === null &&
+		attempt.startedAt !== null &&
+		attempt.abandonedAt !== null &&
+		attempt.amount === operation.amount &&
+		attempt.subSolver === operation.subSolver
+	);
+}
+
 /** Returns a reconciliation-paused operation to the durable retry loop. */
 export async function resumeDebitOperation(db: Db, id: number): Promise<boolean> {
 	return db.transaction(async (tx) => {
 		const [operation] = await tx.select().from(debitOperations).where(eq(debitOperations.id, id));
 		if (operation?.status !== "needs_reconciliation") return false;
-		let attemptId: number | null = null;
+		const attemptIds: number[] = [];
+		if (operation.sourceKind === "penalty-batch") {
+			const members = await tx
+				.select({ entry: penaltyEntries, source: debitOperations })
+				.from(penaltyEntries)
+				.innerJoin(debitOperations, eq(debitOperations.id, penaltyEntries.sourceOperationId))
+				.where(eq(penaltyEntries.collectionOperationId, id));
+			if (
+				!members.length ||
+				members.some(
+					({ entry, source }) =>
+						entry.closed || source.status !== "pending" || source.subSolver !== operation.subSolver,
+				)
+			)
+				return false;
+			if (
+				members.reduce((sum, { source }) => sum + BigInt(source.amount), 0n) !==
+				BigInt(operation.amount)
+			)
+				return false;
+
+			const abandonment = members.filter(({ entry }) => entry.attemptId !== null);
+			const ids = abandonment.map(({ entry }) => entry.attemptId as number);
+			const attempts = ids.length
+				? await tx
+						.select()
+						.from(settlementAttempts)
+						.where(inArray(settlementAttempts.id, ids))
+						.orderBy(settlementAttempts.id)
+						.for("update")
+				: [];
+			for (const { entry, source } of abandonment) {
+				const attempt = attempts.find((row) => row.id === entry.attemptId);
+				if (!attempt || !canResumeAttempt(attempt, source)) return false;
+				attemptIds.push(attempt.id);
+			}
+
+			const proposalIds = members.map(({ entry }) => entry.proposalId);
+			await tx
+				.select({ id: proposals.id })
+				.from(proposals)
+				.where(inArray(proposals.id, proposalIds))
+				.orderBy(proposals.id)
+				.for("update");
+			const logs = await tx
+				.select()
+				.from(proposalsLog)
+				.where(inArray(proposalsLog.id, proposalIds))
+				.orderBy(proposalsLog.id)
+				.for("update");
+			if (
+				members.some(
+					({ entry, source }) =>
+						entry.attemptId === null &&
+						!logs.some(
+							(log) =>
+								log.id === entry.proposalId &&
+								log.status === "settleFailed" &&
+								(log.rejectionReason === null || log.rejectionReason === "SettlementReverted") &&
+								log.settlementTxHash === source.reason,
+						),
+				)
+			)
+				return false;
+		}
 		if (operation.sourceKind === "non-settlement") {
 			const match = /^attempt:([1-9]\d*)$/.exec(operation.sourceId);
 			if (!match?.[1]) return false; // Legacy charges require evidence review.
-			attemptId = Number(match[1]);
+			const attemptId = Number(match[1]);
 			if (!Number.isSafeInteger(attemptId)) return false;
 			const [attempt] = await tx
 				.select()
 				.from(settlementAttempts)
 				.where(eq(settlementAttempts.id, attemptId))
 				.for("update");
-			if (
-				attempt?.status !== "needs_reconciliation" ||
-				attempt.reconciliationReason !== RETRY_RECONCILIATION_REASON ||
-				attempt.outcome !== null ||
-				!attempt.startedAt ||
-				!attempt.abandonedAt ||
-				attempt.amount !== operation.amount ||
-				attempt.subSolver !== operation.subSolver
-			)
-				return false;
+			if (!attempt || !canResumeAttempt(attempt, operation)) return false;
+			attemptIds.push(attemptId);
 		}
 		const resumed = await tx
 			.update(debitOperations)
@@ -268,11 +430,11 @@ export async function resumeDebitOperation(db: Db, id: number): Promise<boolean>
 			.where(and(eq(debitOperations.id, id), eq(debitOperations.status, "needs_reconciliation")))
 			.returning({ id: debitOperations.id });
 		if (!resumed.length) return false;
-		if (attemptId !== null)
+		if (attemptIds.length)
 			await tx
 				.update(settlementAttempts)
 				.set({ status: "eligible", reconciliationReason: null })
-				.where(eq(settlementAttempts.id, attemptId));
+				.where(inArray(settlementAttempts.id, attemptIds));
 		return true;
 	});
 }
@@ -312,6 +474,7 @@ function rowToProposal(row: ProposalRow): Proposal {
 		sellAmount: BigInt(row.sellAmount),
 		minBuyAmount: BigInt(row.minBuyAmount),
 		quoteBuyAmount: BigInt(row.quoteBuyAmount),
+		gasLimit: row.gasLimit == null ? null : BigInt(row.gasLimit),
 		sellToken: row.sellToken as Address,
 		buyToken: row.buyToken as Address,
 		interactions,
@@ -322,6 +485,7 @@ function rowToProposal(row: ProposalRow): Proposal {
 		status: row.status as Status,
 		rejectionReason: row.rejectionReason ?? null,
 		gasUsed: row.gasUsed != null ? BigInt(row.gasUsed) : null,
+		estimatedGas: row.estimatedGas != null ? BigInt(row.estimatedGas) : null,
 		trampoline: (row.trampoline as Address) ?? null,
 		settlementTxHash: (row.settlementTxHash as Hex) ?? null,
 		penaltyTxHash: (row.penaltyTxHash as Hex) ?? null,
@@ -383,6 +547,7 @@ export function signedProposalFingerprint(proposal: ProposalInput | Proposal): s
 		sellAmount: proposal.sellAmount.toString(),
 		minBuyAmount: proposal.minBuyAmount.toString(),
 		quoteBuyAmount: proposal.quoteBuyAmount.toString(),
+		gasLimit: proposal.gasLimit?.toString() ?? null,
 		interactions: interactionsToJson(proposal.interactions),
 		interactionsHash: proposal.interactionsHash.toLowerCase(),
 		validUntil: proposal.validUntil.toString(),
@@ -435,6 +600,7 @@ export async function writeToLog(
 			sellAmount: proposal.sellAmount.toString(),
 			minBuyAmount: proposal.minBuyAmount.toString(),
 			quoteBuyAmount: proposal.quoteBuyAmount.toString(),
+			gasLimit: proposal.gasLimit?.toString() ?? null,
 			sellToken: proposal.sellToken.toLowerCase(),
 			buyToken: proposal.buyToken.toLowerCase(),
 			interactions: proposal.interactions.map((i) => ({
@@ -449,6 +615,7 @@ export async function writeToLog(
 			status,
 			rejectionReason,
 			gasUsed: proposal.gasUsed != null ? Number(proposal.gasUsed) : null,
+			estimatedGas: proposal.estimatedGas?.toString() ?? null,
 			trampoline: proposal.trampoline?.toLowerCase() ?? null,
 			settlementTxHash: null,
 			penaltyTxHash: null,
@@ -463,18 +630,13 @@ export async function writeToLog(
 		.onConflictDoNothing();
 }
 
-/**
- * Inserts a candidate into the proposals table as submitted.
- * Called by /solve when a candidate is selected for a solution.
- */
-export async function insertAsSubmitted(
-	db: Db,
+function submittedRow(
 	candidate: Candidate,
 	buyTokenRefPrice: string,
 	solutionPrices: SolutionPrices,
-	settlementPenaltyCap: bigint | null = null,
-): Promise<void> {
-	await db.insert(proposals).values({
+	settlementPenaltyCap: bigint | null,
+) {
+	return {
 		id: candidate.id,
 		subSolver: candidate.subSolver.toLowerCase(),
 		orderUid: candidate.orderUid.toLowerCase(),
@@ -482,6 +644,7 @@ export async function insertAsSubmitted(
 		sellAmount: candidate.sellAmount.toString(),
 		minBuyAmount: candidate.minBuyAmount.toString(),
 		quoteBuyAmount: candidate.quoteBuyAmount.toString(),
+		gasLimit: candidate.gasLimit?.toString() ?? null,
 		sellToken: candidate.sellToken.toLowerCase(),
 		buyToken: candidate.buyToken.toLowerCase(),
 		interactions: candidate.interactions.map((i) => ({
@@ -494,9 +657,10 @@ export async function insertAsSubmitted(
 		nonce: candidate.nonce.toString(),
 		signature: candidate.signature.toLowerCase(),
 		simulationFailureParams: candidate.simulationParams ?? null,
-		status: "submitted",
+		status: "submitted" as const,
 		rejectionReason: null,
 		gasUsed: Number(candidate.gasUsed),
+		estimatedGas: candidate.estimatedGas.toString(),
 		trampoline: candidate.trampoline.toLowerCase(),
 		simulationBuyAmount: candidate.simulationBuyAmount?.toString() ?? null,
 		sellTokenRefPrice: solutionPrices.sellTokenRefPrice,
@@ -508,7 +672,163 @@ export async function insertAsSubmitted(
 		clearingPrices: solutionPrices.clearingPrices,
 		auctionId: candidate.auctionId,
 		createdAt: candidate.createdAt,
-	});
+	};
+}
+
+/**
+ * Inserts a candidate into the proposals table as submitted.
+ */
+export async function insertAsSubmitted(
+	db: Pick<Db, "insert">,
+	candidate: Candidate,
+	buyTokenRefPrice: string,
+	solutionPrices: SolutionPrices,
+	settlementPenaltyCap: bigint | null = null,
+): Promise<void> {
+	await db
+		.insert(proposals)
+		.values(submittedRow(candidate, buyTokenRefPrice, solutionPrices, settlementPenaltyCap));
+}
+
+/** One route /solve could bid for an order. */
+export interface BidOption {
+	candidate: Candidate;
+	buyTokenRefPrice: string;
+	solutionPrices: SolutionPrices;
+	settlementPenaltyCap: bigint;
+}
+
+/**
+ * Admit at most one bid per order against the committed bids of every /solve
+ * replica. Orders are taken in the given order and their options best first;
+ * an option is taken only while its sub-solver's collateral covers it together
+ * with that sub-solver's other bids.
+ *
+ * One transaction serves the whole auction, so its cost grows with the number
+ * of sub-solvers, not orders: /solve must answer before the driver's deadline.
+ * Returns the admitted option per order, or null.
+ */
+export async function insertCollateralizedBids(
+	db: Db,
+	orders: readonly (readonly BidOption[])[],
+	minCollateral: bigint,
+	collateralRatioBps: bigint,
+	cachedBalance: (subSolver: Address, revision: string) => bigint | null,
+): Promise<(BidOption | null)[]> {
+	const subSolvers = [
+		...new Set(
+			orders.flatMap((options) =>
+				options.map((option) => option.candidate.subSolver.toLowerCase() as Address),
+			),
+		),
+	].sort();
+	if (subSolvers.length === 0) return orders.map(() => null);
+	const candidateIds = orders.flatMap((options) => options.map((option) => option.candidate.id));
+
+	return db.transaction(
+		async (tx) => {
+			await tx.execute(sql`SET LOCAL lock_timeout = '25ms'`);
+			// Sorted, so concurrent replicas cannot deadlock on each other's locks.
+			for (const subSolver of subSolvers)
+				await tx.execute(
+					sql`SELECT pg_advisory_xact_lock(hashtextextended(${`collateral:${subSolver}`}, 0))`,
+				);
+
+			const [existing, collections, inflights] = await Promise.all([
+				tx.select({ id: proposals.id }).from(proposals).where(inArray(proposals.id, candidateIds)),
+				tx.select().from(collateralState).where(inArray(collateralState.subSolver, subSolvers)),
+				Promise.all(subSolvers.map((subSolver) => fetchInflightDataBySubSolver(tx, subSolver))),
+			]);
+			const taken = new Set(existing.map((row) => row.id));
+			const collectionBySubSolver = new Map(collections.map((row) => [row.subSolver, row]));
+
+			const accounts = new Map(
+				subSolvers.map((subSolver, index) => {
+					const inflight = inflights[index] ?? {
+						proposals: [],
+						bufferBalance: 0n,
+						penaltyBalance: 0n,
+					};
+					const collection = collectionBySubSolver.get(subSolver);
+					const balance = cachedBalance(subSolver, String(collection?.revision ?? 0));
+					const available =
+						balance === null
+							? null
+							: availableCollateral(balance, inflight.bufferBalance, inflight.penaltyBalance);
+					const eligible =
+						balance !== null &&
+						balance >= minCollateral &&
+						available !== null &&
+						!(inflight.penaltyBalance > 0n && available < minCollateral);
+					return [
+						subSolver,
+						{
+							collectedAt: collection?.updatedAt ?? null,
+							eligible,
+							available: available ?? 0n,
+							inflight: inflight.proposals,
+							exposure: null as bigint | null,
+						},
+					];
+				}),
+			);
+
+			const chosen = orders.map((options) => {
+				for (const option of options) {
+					const { candidate } = option;
+					if (taken.has(candidate.id)) continue;
+					const account = accounts.get(candidate.subSolver.toLowerCase() as Address);
+					if (!account?.eligible) continue;
+					if (account.collectedAt && candidate.createdAt <= account.collectedAt) continue;
+					const gasPrice = BigInt(option.solutionPrices.auctionGasPrice);
+					// Committed bids keep the gas price of their own auction.
+					account.exposure ??= account.inflight.reduce((sum, bid) => {
+						const cap =
+							bid.settlementPenaltyCap ??
+							penaltyCap(bid.sellAmountNative, collateralRatioBps, minCollateral);
+						const gas =
+							bid.estimatedGas === null
+								? (bid.gasUsed ?? ESCROW_GAS_ESTIMATION)
+								: effectiveGas(bid.estimatedGas);
+						return sum + cap + gas * (bid.auctionGasPrice ?? gasPrice);
+					}, 0n);
+					const cost =
+						option.settlementPenaltyCap + effectiveGas(candidate.estimatedGas) * gasPrice;
+					if (account.exposure + cost > account.available) continue;
+					account.exposure += cost;
+					return option;
+				}
+				return null;
+			});
+
+			const rows = chosen.flatMap((option) =>
+				option
+					? [
+							submittedRow(
+								option.candidate,
+								option.buyTokenRefPrice,
+								option.solutionPrices,
+								option.settlementPenaltyCap,
+							),
+						]
+					: [],
+			);
+			if (rows.length === 0) return chosen;
+			const inserted = new Set(
+				(
+					await tx
+						.insert(proposals)
+						.values(rows)
+						.onConflictDoNothing()
+						.returning({ id: proposals.id })
+				).map((row) => row.id),
+			);
+			// A row that lost a race is not bid; its reserve only made this
+			// auction more conservative.
+			return chosen.map((option) => (option && inserted.has(option.candidate.id) ? option : null));
+		},
+		{ isolationLevel: "read committed" },
+	);
 }
 
 export async function transition(
@@ -701,10 +1021,11 @@ export async function applySettlementOutcome(
 }
 
 export async function recordPenalty(
-	db: Db,
+	db: Pick<Db, "update">,
 	proposal: Proposal,
 	amount: bigint,
 	penaltyTxHash: Hex,
+	collection?: { requestedAmount: bigint; shortfall: bigint },
 ): Promise<{ auditEvent: AuditEvent } | StoreError> {
 	// settleFailed live rows are deleted immediately; update proposals_log instead.
 	// Guard on penalty_tx_hash IS NULL for idempotency — a debit that landed but
@@ -743,6 +1064,7 @@ export async function recordPenalty(
 			subSolver: proposal.subSolver,
 			orderUid: proposal.orderUid,
 			amount,
+			...collection,
 			settlementTxHash: proposal.settlementTxHash,
 			penaltyTxHash,
 		},
@@ -898,36 +1220,80 @@ export async function listBySubSolver(
  *
  * In the new design candidates live in memory and are not yet in the DB.
  * The caller (validator) adds the current candidate's exposure itself; only
- * proposals already `submitted` to the driver count here.
+ * proposals already sent to the driver and reverts awaiting penalty pricing count here.
  */
 export async function fetchInflightDataBySubSolver(
-	db: Db,
+	db: Pick<Db, "select" | "execute">,
 	subSolver: Address,
 ): Promise<{
-	proposals: { id: number; gasUsed: bigint | null; sellAmountNative: bigint | null }[];
+	proposals: {
+		id: number;
+		gasUsed: bigint | null;
+		estimatedGas: bigint | null;
+		sellAmountNative: bigint | null;
+		auctionGasPrice: bigint | null;
+		settlementPenaltyCap: bigint | null;
+	}[];
 	bufferBalance: bigint;
+	penaltyBalance: bigint;
 }> {
-	const [proposalRows, bufferRows] = await Promise.all([
-		db
-			.select({
-				id: proposals.id,
-				gasUsed: proposals.gasUsed,
-				sellAmount: proposals.sellAmount,
-				sellTokenRefPrice: proposals.validationSellTokenRefPrice,
-			})
-			.from(proposals)
-			.where(
-				and(eq(proposals.subSolver, subSolver.toLowerCase()), eq(proposals.status, "submitted")),
-			),
-		db
-			.select({ nativeTokenAmount: bufferEntries.nativeTokenAmount })
-			.from(bufferEntries)
-			.where(
-				and(eq(bufferEntries.subSolver, subSolver.toLowerCase()), eq(bufferEntries.cleared, false)),
-			),
-	]);
+	const address = subSolver.toLowerCase();
+	const live = db
+		.select({
+			id: proposals.id,
+			gasUsed: proposals.gasUsed,
+			estimatedGas: proposals.estimatedGas,
+			sellAmount: proposals.sellAmount,
+			sellTokenRefPrice: proposals.validationSellTokenRefPrice,
+			auctionGasPrice: proposals.auctionGasPrice,
+			settlementPenaltyCap: proposals.settlementPenaltyCap,
+		})
+		.from(proposals)
+		.where(and(eq(proposals.subSolver, address), eq(proposals.status, "submitted")));
 
-	const bufferBalance = bufferRows.reduce((sum, r) => sum + BigInt(r.nativeTokenAmount), 0n);
+	// Read the live and archived rows in one statement so a revert remains
+	// reserved when /notify moves it to the log before the worker prices it.
+	const unpricedReverts = db
+		.select({
+			id: proposalsLog.id,
+			gasUsed: proposalsLog.gasUsed,
+			estimatedGas: proposalsLog.estimatedGas,
+			sellAmount: proposalsLog.sellAmount,
+			sellTokenRefPrice: proposalsLog.validationSellTokenRefPrice,
+			auctionGasPrice: proposalsLog.auctionGasPrice,
+			settlementPenaltyCap: proposalsLog.settlementPenaltyCap,
+		})
+		.from(proposalsLog)
+		.where(
+			and(
+				eq(proposalsLog.subSolver, address),
+				eq(proposalsLog.status, "settleFailed"),
+				or(
+					eq(proposalsLog.rejectionReason, "SettlementReverted"),
+					isNull(proposalsLog.rejectionReason),
+				),
+				isNotNull(proposalsLog.settlementTxHash),
+				isNull(proposalsLog.penaltyTxHash),
+				notExists(
+					db
+						.select({ id: debitOperations.id })
+						.from(debitOperations)
+						.where(
+							and(
+								eq(debitOperations.sourceKind, "revert"),
+								eq(debitOperations.sourceId, sql`'proposal:' || ${proposalsLog.id}`),
+							),
+						),
+				),
+			),
+		);
+
+	// Read estimated exposure before pending liabilities so a concurrent handoff
+	// can temporarily count the same bid twice but cannot drop its exposure.
+	const [proposalRows, bufferBalance] = await Promise.all([
+		live.unionAll(unpricedReverts),
+		bufferAdmissionReserve(db, subSolver),
+	]);
 
 	const proposalData = proposalRows.map((r) => {
 		const gasUsed = r.gasUsed != null ? BigInt(r.gasUsed) : null;
@@ -935,10 +1301,21 @@ export async function fetchInflightDataBySubSolver(
 		if (r.sellTokenRefPrice != null && r.sellTokenRefPrice !== "0") {
 			sellAmountNative = nativeSellValue(BigInt(r.sellAmount), BigInt(r.sellTokenRefPrice));
 		}
-		return { id: r.id, gasUsed, sellAmountNative };
+		return {
+			id: r.id,
+			gasUsed,
+			estimatedGas: r.estimatedGas != null ? BigInt(r.estimatedGas) : null,
+			sellAmountNative,
+			auctionGasPrice: r.auctionGasPrice == null ? null : BigInt(r.auctionGasPrice),
+			settlementPenaltyCap: r.settlementPenaltyCap == null ? null : BigInt(r.settlementPenaltyCap),
+		};
 	});
 
-	return { proposals: proposalData, bufferBalance };
+	return {
+		proposals: proposalData,
+		bufferBalance,
+		penaltyBalance: await pendingPenaltyBalance(db, subSolver),
+	};
 }
 
 export async function snapshotByStatuses(db: Db, statuses: Status[]): Promise<Proposal[]> {
@@ -1190,9 +1567,73 @@ export async function bufferEntryExistsForProposal(db: Db, proposalId: number): 
 	return rows.length > 0;
 }
 
+export async function pendingDeliveryObservations(db: Db) {
+	const rows = await db
+		.select({ proposal: proposalsLog, delta: deliveryObservations.delta })
+		.from(deliveryObservations)
+		.innerJoin(proposalsLog, eq(proposalsLog.id, deliveryObservations.proposalId))
+		.where(
+			and(
+				eq(deliveryObservations.completed, false),
+				notExists(
+					db.select().from(bufferEntries).where(eq(bufferEntries.proposalId, proposalsLog.id)),
+				),
+				sql`(${deliveryObservations.delta} IS NULL OR ${proposalsLog.buyTokenRefPrice}::numeric > 0)`,
+			),
+		);
+	return rows.map(({ proposal, delta }) => ({ proposal: rowToProposal(proposal), delta }));
+}
+
+export async function recordDeliveryObservation(db: Db, proposal: Proposal, delta: bigint) {
+	const gap = proposal.quoteBuyAmount - delta;
+	const refPrice = BigInt(proposal.buyTokenRefPrice ?? 0);
+	const completed = gap === 0n || refPrice > 0n;
+	await db.transaction(async (tx) => {
+		const [observation] = await tx
+			.select()
+			.from(deliveryObservations)
+			.where(eq(deliveryObservations.proposalId, proposal.id))
+			.for("update");
+		if (!observation || observation.completed) return;
+		if (observation.delta !== null && BigInt(observation.delta) !== delta)
+			throw new Error("Delivery observation conflicts with retained evidence");
+		if (gap !== 0n && completed) {
+			await insertBufferEntry(tx, {
+				subSolver: proposal.subSolver,
+				proposalId: proposal.id,
+				orderUid: proposal.orderUid,
+				buyToken: proposal.buyToken,
+				delta: delta.toString(),
+				gap: gap.toString(),
+				nativeTokenAmount: bufferDebit(gap, refPrice).toString(),
+			});
+		}
+		await tx
+			.update(deliveryObservations)
+			.set({ delta: delta.toString(), completed })
+			.where(eq(deliveryObservations.proposalId, proposal.id));
+	});
+}
+
+/** A credit can offset new delivery shortfalls while a frozen debit is pending. */
+export async function bufferAdmissionReserve(
+	db: Pick<Db, "execute">,
+	subSolver: Address,
+): Promise<bigint> {
+	const [row] = await db.execute<{ total: string }>(sql`
+		SELECT (
+			COALESCE(SUM(native_token_amount::numeric) FILTER (WHERE cleared), 0)
+			+ GREATEST(COALESCE(SUM(native_token_amount::numeric) FILTER (WHERE NOT cleared), 0), 0)
+		)::text AS total
+		FROM buffer_entries
+		WHERE sub_solver = ${subSolver.toLowerCase()} AND clear_tx_hash IS NULL
+	`);
+	return BigInt(row?.total ?? "0");
+}
+
 /** Inserts a buffer entry for a settled proposal. */
 export async function insertBufferEntry(
-	db: Db,
+	db: Pick<Db, "insert" | "select">,
 	entry: {
 		subSolver: Address;
 		proposalId: number;
@@ -1214,9 +1655,15 @@ export async function insertBufferEntry(
 			gap: entry.gap,
 			nativeTokenAmount: entry.nativeTokenAmount,
 		})
+		.onConflictDoNothing({ target: bufferEntries.proposalId })
 		.returning({ id: bufferEntries.id });
-	// biome-ignore lint/style/noNonNullAssertion: INSERT RETURNING always yields one row
-	return result[0]!.id;
+	if (result[0]) return result[0].id;
+	const [existing] = await db
+		.select({ id: bufferEntries.id })
+		.from(bufferEntries)
+		.where(eq(bufferEntries.proposalId, entry.proposalId));
+	if (!existing) throw new Error("Buffer entry disappeared after insertion");
+	return existing.id;
 }
 
 /** Returns all subsolver addresses that have uncleared buffer entries. */
@@ -1292,7 +1739,7 @@ export async function markBufferEntriesInFlight(
 
 /** Finalizes in-flight entries with the actual debit tx hash. */
 export async function finalizeBufferEntries(
-	db: Db,
+	db: Pick<Db, "update">,
 	subSolver: Address,
 	entryIds: number[],
 	clearTxHash: Hex,
@@ -1347,3 +1794,131 @@ export async function clearBufferEntries(
 
 /** Explicit, evidence-backed liabilities; proposal loss is not eligibility. */
 export const pendingPenalties = eligibleNonSettlementPenalties;
+
+/** Allocate once per operation, including after crashes before signing. */
+export async function reserveOperatorNonce(
+	db: Db,
+	operationId: number,
+	owner: string,
+	key: string,
+	pendingNonce: number,
+): Promise<number> {
+	return db.transaction(async (tx) => {
+		await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`operator:${key}`}, 0))`);
+		const [operation] = await tx
+			.select()
+			.from(debitOperations)
+			.where(eq(debitOperations.id, operationId))
+			.for("update");
+		if (
+			!operation ||
+			operation.leaseOwner !== owner ||
+			!operation.leaseExpiresAt ||
+			operation.leaseExpiresAt.getTime() <= Date.now()
+		)
+			throw new Error("Debit operation lease expired before nonce allocation");
+		if (operation.operatorNonce !== null) {
+			if (operation.operatorKey !== key)
+				throw new Error("Operator identity changed for reserved nonce");
+			return operation.operatorNonce;
+		}
+		const [counter] = await tx.select().from(operatorNonces).where(eq(operatorNonces.id, key));
+		let nonce = Math.max(pendingNonce, counter?.nextNonce ?? 0);
+		// Preserve nonce space of transactions signed by the previous binary, including
+		// bytes persisted before broadcast. Every database controls one chain/operator.
+		if (!counter) {
+			const legacy = await tx
+				.select({ raw: debitOperations.rawTransaction })
+				.from(debitOperations)
+				.where(sql`${debitOperations.rawTransaction} IS NOT NULL`);
+			for (const row of legacy) {
+				const parsed = parseTransaction(row.raw as Hex);
+				if (parsed.nonce !== undefined) nonce = Math.max(nonce, parsed.nonce + 1);
+			}
+		}
+		if (!Number.isSafeInteger(nonce + 1))
+			throw new Error("Operator nonce is outside the safe integer range");
+		await tx
+			.insert(operatorNonces)
+			.values({ id: key, nextNonce: nonce + 1 })
+			.onConflictDoUpdate({ target: operatorNonces.id, set: { nextNonce: nonce + 1 } });
+		await tx
+			.update(debitOperations)
+			.set({ operatorKey: key, operatorNonce: nonce })
+			.where(eq(debitOperations.id, operationId));
+		return nonce;
+	});
+}
+
+/** Membership, amount and reservation commit together; inserts after the read stay unbatched. */
+export async function reserveBufferBatch(
+	db: Db,
+	subSolver: Address,
+	threshold: bigint,
+): Promise<DebitOperation | null> {
+	return db.transaction(async (tx) => {
+		const address = subSolver.toLowerCase();
+		await tx.execute(
+			sql`SELECT pg_advisory_xact_lock(hashtextextended(${`buffer:${address}`}, 0))`,
+		);
+		const entries = await tx
+			.select()
+			.from(bufferEntries)
+			.where(and(eq(bufferEntries.subSolver, address), eq(bufferEntries.cleared, false)))
+			.orderBy(bufferEntries.id)
+			.for("update");
+		const amount = entries.reduce((sum, entry) => sum + BigInt(entry.nativeTokenAmount), 0n);
+		if (!entries.length || amount <= threshold) return null;
+		const ids = entries.map((entry) => entry.id);
+		const sourceId = `subsolver:${address}:entries:${ids.join(",")}`;
+		const reason = keccak256(`0x${address.slice(2)}${"00".repeat(12)}` as Hex);
+		const [operation] = await tx
+			.insert(debitOperations)
+			.values({
+				sourceKind: "buffer",
+				sourceId,
+				subSolver: address,
+				amount: amount.toString(),
+				reason,
+			})
+			.returning();
+		if (!operation) throw new Error("Buffer operation insert failed");
+		await tx
+			.update(bufferEntries)
+			.set({ cleared: true, clearTxHash: null })
+			.where(inArray(bufferEntries.id, ids));
+		return rowToDebitOperation(operation);
+	});
+}
+
+/** Lifetime totals from retained delivery evidence, including cleared batches. */
+export async function slippageTotals(db: Db, subSolver: Address) {
+	const [totals] = await db
+		.select({
+			positive: sql<string>`COALESCE(SUM(GREATEST(-CAST(${bufferEntries.nativeTokenAmount} AS numeric), 0)), 0)`,
+			negative: sql<string>`COALESCE(SUM(GREATEST(CAST(${bufferEntries.nativeTokenAmount} AS numeric), 0)), 0)`,
+		})
+		.from(bufferEntries)
+		.where(eq(bufferEntries.subSolver, subSolver.toLowerCase()));
+	const positiveAmount = BigInt(totals?.positive ?? "0");
+	const negativeAmount = BigInt(totals?.negative ?? "0");
+	return {
+		positiveAmount: positiveAmount.toString(),
+		negativeAmount: negativeAmount.toString(),
+		netAmount: (positiveAmount - negativeAmount).toString(),
+	};
+}
+
+/** One shared row invalidates every replica's cached balance after collection. */
+export async function collateralEpoch(db: Db, subSolver: Address): Promise<string> {
+	const [row] = await db
+		.select()
+		.from(collateralState)
+		.where(eq(collateralState.subSolver, subSolver.toLowerCase()));
+	return String(row?.revision ?? 0);
+}
+
+export async function latestCollections(db: Db): Promise<Map<string, Date>> {
+	const rows = await db.select().from(collateralState);
+	return new Map(rows.map((row) => [row.subSolver, row.updatedAt]));
+}

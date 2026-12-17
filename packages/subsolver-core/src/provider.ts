@@ -17,6 +17,8 @@ export interface CandidateOrder {
 
 /** A route a provider has quoted but not yet signed or submitted. */
 export interface ProviderRoute {
+	/** Measured execute-body budget; discovery uses a bounded provisional budget. */
+	gasLimit?: bigint;
 	quoteBuyAmount: bigint;
 	/** Advertised output before slippage, used only to shortlist routes. */
 	expectedBuyAmount?: bigint;

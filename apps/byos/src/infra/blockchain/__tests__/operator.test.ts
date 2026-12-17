@@ -1,4 +1,9 @@
-import { EscrowAbi, TrampolineAbi, TrampolineFactoryAbi } from "@byos/common";
+import {
+	EscrowAbi,
+	LegacyTrampolineExecutedAbi,
+	TrampolineAbi,
+	TrampolineFactoryAbi,
+} from "@byos/common";
 import {
 	type Address,
 	createPublicClient,
@@ -29,6 +34,7 @@ const EXPECTED = {
 	orderUidHash: ORDER_UID_HASH,
 	minBuyAmount: 990n,
 	quoteBuyAmount: 1_000n,
+	gasLimit: 1_000_000n,
 };
 
 interface RpcLog {
@@ -51,8 +57,13 @@ function executedLog(
 			args: { _orderUidHash: terms.orderUidHash ?? ORDER_UID_HASH },
 		}) as Hex[],
 		data: encodeAbiParameters(
-			[{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }],
-			[delta, terms.floor ?? EXPECTED.minBuyAmount, terms.ceiling ?? EXPECTED.quoteBuyAmount],
+			[{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" }],
+			[
+				delta,
+				terms.floor ?? EXPECTED.minBuyAmount,
+				terms.ceiling ?? EXPECTED.quoteBuyAmount,
+				100_000n,
+			],
 		),
 	};
 }
@@ -97,9 +108,11 @@ function receiptBody(
  * when `debitSucceeds` is false.
  */
 function fakeNode(opts?: {
+	gasEstimate?: bigint;
 	debitSucceeds?: boolean;
 	nullReceipts?: boolean;
 	settlementLogs?: RpcLog[];
+	debitLogs?: RpcLog[];
 	settlementSucceeds?: boolean;
 }) {
 	const sent: { raw: Hex | null } = { raw: null };
@@ -114,7 +127,7 @@ function fakeNode(opts?: {
 			case "eth_getTransactionCount":
 				return "0x0";
 			case "eth_estimateGas":
-				return "0x186a0";
+				return `0x${(opts?.gasEstimate ?? 100_000n).toString(16)}`;
 			case "eth_gasPrice":
 			case "eth_maxPriorityFeePerGas":
 				return "0x3b9aca00";
@@ -172,7 +185,13 @@ function fakeNode(opts?: {
 						opts?.settlementLogs,
 					);
 				}
-				return receiptBody(DEBIT_TX, 50_000n, 1_000_000_000n, opts?.debitSucceeds !== false);
+				return receiptBody(
+					DEBIT_TX,
+					50_000n,
+					1_000_000_000n,
+					opts?.debitSucceeds !== false,
+					opts?.debitLogs,
+				);
 			}
 			default:
 				throw new Error(`unexpected RPC method ${method}`);
@@ -190,6 +209,29 @@ function operatorAt(transport: ReturnType<typeof custom>): EscrowOperator {
 }
 
 describe("EscrowOperator", () => {
+	it.each([
+		[99_999n, 150_000n],
+		[100_000n, 150_000n],
+		[100_001n, 150_001n],
+	] as const)(
+		"signs both debit and pause at gas estimate %s with limit %s",
+		async (gasEstimate, gas) => {
+			const operator = operatorAt(fakeNode({ gasEstimate }).transport);
+			const debit = parseTransaction(
+				(await operator.signDebit(SUB_SOLVER, DEBIT_AMOUNT, SETTLEMENT_TX)).rawTransaction,
+			);
+			const pause = parseTransaction((await operator.signPause()).rawTransaction);
+			expect(debit.gas).toBe(gas);
+			expect(pause.gas).toBe(gas);
+			expect(decodeFunctionData({ abi: EscrowAbi, data: debit.data! }).args).toEqual([
+				SUB_SOLVER,
+				DEBIT_AMOUNT,
+				SETTLEMENT_TX,
+			]);
+			expect(decodeFunctionData({ abi: EscrowAbi, data: pause.data! }).functionName).toBe("pause");
+		},
+	);
+
 	it("settlement cost is gas used times effective gas price", async () => {
 		const node = fakeNode();
 		const cost = await operatorAt(node.transport).settlementCost(SETTLEMENT_TX);
@@ -235,6 +277,38 @@ describe("EscrowOperator", () => {
 });
 
 describe("EscrowOperator.readExecutedDelta", () => {
+	it("reads an old generation receipt using the stored trampoline and original ABI", async () => {
+		const oldTrampoline = ROUTE_CONTRACT;
+		const oldLog: RpcLog = {
+			address: oldTrampoline,
+			topics: encodeEventTopics({
+				abi: LegacyTrampolineExecutedAbi,
+				eventName: "Executed",
+				args: { _orderUidHash: ORDER_UID_HASH },
+			}) as Hex[],
+			data: encodeAbiParameters(
+				[{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }],
+				[995n, EXPECTED.minBuyAmount, EXPECTED.quoteBuyAmount],
+			),
+		};
+		const operator = operatorAt(fakeNode({ settlementLogs: [oldLog] }).transport);
+		expect(
+			await operator.readExecutedDelta(SETTLEMENT_TX, {
+				...EXPECTED,
+				gasLimit: null,
+				trampoline: oldTrampoline,
+			}),
+		).toBe(995n);
+	});
+	it("reads new generation delivery with execute-body gas telemetry", async () => {
+		const operator = operatorAt(
+			fakeNode({ settlementLogs: [executedLog(TRAMPOLINE, 995n)] }).transport,
+		);
+		await expect(
+			operator.readExecutedDelta(SETTLEMENT_TX, { ...EXPECTED, gasLimit: 2_000_000n }),
+		).resolves.toBe(995n);
+	});
+
 	const read = (opts: Parameters<typeof fakeNode>[0]) =>
 		operatorAt(fakeNode(opts).transport).readExecutedDelta(SETTLEMENT_TX, EXPECTED);
 
@@ -281,5 +355,67 @@ describe("EscrowOperator.readExecutedDelta", () => {
 		await expect(
 			read({ settlementLogs: [executedLog(TRAMPOLINE, 995n)], settlementSucceeds: false }),
 		).rejects.toThrow(/did not succeed/);
+	});
+});
+
+function debitedLog(
+	emitter: Address,
+	amount: bigint,
+	shortfall: bigint,
+	subSolver: Address = SUB_SOLVER,
+	reason: Hex = SETTLEMENT_TX,
+): RpcLog {
+	return {
+		address: emitter,
+		topics: encodeEventTopics({
+			abi: EscrowAbi,
+			eventName: "Debited",
+			args: { _subSolver: subSolver },
+		}) as Hex[],
+		data: encodeAbiParameters(
+			[{ type: "uint256" }, { type: "uint256" }, { type: "bytes32" }],
+			[amount, shortfall, reason],
+		),
+	};
+}
+
+describe("EscrowOperator.debitOutcome", () => {
+	const expected = { subSolver: SUB_SOLVER as Address, reason: SETTLEMENT_TX };
+	const read = (opts: Parameters<typeof fakeNode>[0]) =>
+		operatorAt(fakeNode(opts).transport).debitOutcome(DEBIT_TX, expected);
+	it.each([
+		[DEBIT_AMOUNT, 0n],
+		[1n, DEBIT_AMOUNT - 1n],
+		[0n, DEBIT_AMOUNT],
+	])("reads collected %s and shortfall %s from Escrow", async (amount, shortfall) => {
+		await expect(read({ debitLogs: [debitedLog(ESCROW, amount, shortfall)] })).resolves.toEqual({
+			status: "succeeded",
+			collectedAmount: amount,
+			shortfall,
+		});
+	});
+	it("ignores another emitter's Debited event", async () => {
+		await expect(
+			read({ debitLogs: [debitedLog(ROUTE_CONTRACT, 99n, 0n), debitedLog(ESCROW, 1n, 9n)] }),
+		).resolves.toEqual({ status: "succeeded", collectedAmount: 1n, shortfall: 9n });
+	});
+	it.each([
+		{ logs: [] },
+		{ logs: [debitedLog(ROUTE_CONTRACT, 1n, 0n)] },
+		{ logs: [debitedLog(ESCROW, 1n, 0n), debitedLog(ESCROW, 1n, 0n)] },
+	])("rejects missing or duplicate Escrow events", async ({ logs }) => {
+		await expect(read({ debitLogs: logs })).rejects.toThrow(/Expected one Debited/);
+	});
+	it.each([
+		debitedLog(ESCROW, 1n, 0n, ROUTE_CONTRACT),
+		debitedLog(ESCROW, 1n, 0n, SUB_SOLVER, ORDER_UID_HASH),
+	])("rejects events for another operation", async (log) => {
+		await expect(read({ debitLogs: [log] })).rejects.toThrow(/does not match/);
+	});
+	it("returns null for an unavailable receipt", async () => {
+		await expect(read({ nullReceipts: true })).resolves.toBeNull();
+	});
+	it("returns reverted for a failed transaction", async () => {
+		await expect(read({ debitSucceeds: false })).resolves.toBe("reverted");
 	});
 });

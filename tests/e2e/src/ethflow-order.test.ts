@@ -162,7 +162,8 @@ describe("EthFlow native ETH sell order (COW-EthFlow)", () => {
 		const amounts = await getAmountsOut(publicClient, sellAmount, [CONTRACTS.weth, CONTRACTS.usdc]);
 		// eslint-disable-next-line @typescript-eslint/no-non-null-assertion
 		const expectedBuyAmount = amounts[1]!;
-		const minBuyAmount = (expectedBuyAmount * 95n) / 100n; // 5% slippage
+		const traderBuyLimit = (expectedBuyAmount * 95n) / 100n;
+		const minBuyAmount = expectedBuyAmount;
 
 		// 2. Snapshot existing EthFlow orders so we can detect the new one
 		const knownUids = await snapshotOrderUids(ETHFLOW_ADDRESS);
@@ -173,7 +174,7 @@ describe("EthFlow native ETH sell order (COW-EthFlow)", () => {
 			buyToken: CONTRACTS.usdc,
 			receiver: ACCOUNTS.trader.address,
 			sellAmount,
-			buyAmount: minBuyAmount,
+			buyAmount: traderBuyLimit,
 			appData: pad("0x00", { size: 32 }),
 			feeAmount: 0n,
 			validTo,
@@ -215,6 +216,7 @@ describe("EthFlow native ETH sell order (COW-EthFlow)", () => {
 				sellAmount,
 				minBuyAmount,
 				quoteBuyAmount: expectedBuyAmount,
+				gasLimit: 1_000_000n,
 				interactions,
 			},
 			90_000,

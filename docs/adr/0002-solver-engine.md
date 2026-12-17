@@ -19,7 +19,7 @@ The selection pipeline, scoring formula, settlement crafting, solution shape, an
 
 ### Why `surplus - gas` and no fee term
 
-CoW's score is surplus plus protocol fees; gas reaches it only because the solver declares gas as its own fee, lowering surplus. The protocol fee cancels out of ranking. Once BYOS's cut equals the gas cost, `surplus - gas` is the score the autopilot will compute for the bid. The scoring formula uses `quoteBuyAmount` from the proposal to compute surplus and clearing prices.
+CoW's score is surplus plus protocol fees; gas reaches it only because the solver declares gas as its own fee, lowering surplus. The protocol fee cancels out of ranking. Once BYOS's cut equals the gas cost, `surplus - gas` is the score the autopilot will compute for the bid. The scoring formula caps effective buy output at the signed quote, using the smaller simulated output when present. It prices signed execution headroom as specified in ADR-0028.
 
 BYOS does not estimate protocol fees either — the driver applies them itself, then encodes and simulates. A solution that cannot absorb the fee fails that simulation and is dropped with no revert, no penalty, and no escrow debit. Estimating it before `/solve` is also impossible: fee policies arrive only in the `/solve` payload.
 
@@ -41,11 +41,15 @@ Multi-sub-solver settlements would break the one-sub-solver-per-settlement-tx at
 
 ### Why the gas cut is not padded
 
+The signed-allowance pricing decision in [ADR-0028](0028-signed-execution-gas-budget.md)
+supersedes the original simulation-only gas basis. The reason for avoiding extra
+discretionary margin below still applies.
+
 A bigger cut lowers the score, which lowers CIP-85 consistency rewards; those come from a shared bucket allocated by closeness to the winner, so BYOS does not recapture what it adds to the bucket. The cut recovers gas approximately — it is sized from the auction's native price, while the weekly payout converts at an average observed over roughly an hour around the trade.
 
 ### Validation split: ingestion vs `/solve`
 
-Heavy validation runs in the **background validation loop**, not on the `POST /proposals` request — ingestion verifies the signature and stores the proposal as `submitted` (ADR-0001's async-ingestion revision, ADR-0013). Cheap validation runs at **`/solve` time** (local computation, no RPC): expiry, order liveness, amount matching, scoring + best-per-order selection.
+Heavy validation runs in the **background validation loop**, not on the `POST /proposals` request — ingestion verifies the signature and stores the proposal as `submitted` (ADR-0001's async-ingestion revision, ADR-0013). Cheap validation runs at **`/solve` time** (local computation, no RPC): expiry, order liveness, amount matching, scoring, and best-per-order selection within the sub-solver’s available collateral.
 
 EBBO baseline is **not** re-checked at `/solve` time — the ingestion-time check is the primary gatekeeping layer, and re-running it adds latency for marginal safety.
 
@@ -55,7 +59,15 @@ EBBO baseline is **not** re-checked at `/solve` time — the ingestion-time chec
 
 ### `/solve` latency: non-issue by design
 
-The path is: receive auction, indexed DB read (~1ms), pre-filter (microseconds), encode two interactions (sub-millisecond), solutions insert, return. No simulation and no RPC calls on the hot path.
+Selection uses the escrow balance already cached by validation or auction prefetch.
+It runs one transaction per auction: it takes a transaction-scoped advisory
+lock for each sub-solver with a ranked candidate, checks cumulative exposure,
+and inserts the selected proposals together. A missing balance or an
+over-budget candidate allows the next ranked candidate to compete for the same
+order. A database error bids nothing for that auction. One transaction keeps
+selection's cost independent of the number of orders, so `/solve` answers
+within the driver's deadline. The lock wait is bounded so contention cannot
+hold selection indefinitely. Selection performs no simulation or RPC.
 
 ## Open questions (not settled, flagged for discussion)
 
@@ -103,3 +115,12 @@ addresses alone misses native-marker orders. Hooks do not remove this risk.
 
 The Trampoline's ability to execute equal-address routes is unchanged. Its
 route-output floor alone does not establish that BYOS's encoded payout is safe.
+
+## Operator transaction gas headroom
+
+Keep the current sell-side declared gas-cut encoding and signed-allowance pricing.
+Open PR #128 proposes a different sell-order clearing-price mechanism using older
+gas inputs; it is not a dependency of this remediation and must not bypass the
+estimatedGas basis if revisited. No score or gas-cut economic change is introduced
+by adding headroom to operator debit/pause transaction limits. Those are distinct
+transactions, with their own state-dependent execution costs (ADR-0028).

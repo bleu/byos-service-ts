@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { byosDomain, TrampolineFactoryAbi } from "@byos/common";
+import { readByosDomain, TrampolineFactoryAbi } from "@byos/common";
 import {
 	AwsOrderbookClient,
 	ByosClient,
@@ -18,7 +18,6 @@ import { createPublicClient, createWalletClient, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { BinanceClient } from "./binance-client.js";
 import { BinanceSubsolver } from "./binance-subsolver.js";
-import { resolveBuyTokenSweep } from "./buy-token-sweep.js";
 import { parseConfig } from "./config.js";
 
 async function main() {
@@ -29,7 +28,6 @@ async function main() {
 	});
 	const transport = http(config.rpcUrl, { timeout: 10_000, retryCount: 0 });
 	const publicClient = createPublicClient({ transport });
-	const buyTokenSweep = await resolveBuyTokenSweep(config, publicClient);
 	const account = privateKeyToAccount(config.privateKey);
 	const trampoline = await publicClient.readContract({
 		address: config.trampolineFactory,
@@ -38,7 +36,8 @@ async function main() {
 		args: [account.address],
 	});
 	logger.info({ trampoline, subSolver: account.address }, "resolved Binance trampoline");
-	const domain = byosDomain(config.chainId, config.trampolineFactory);
+	const domain = await readByosDomain(publicClient, trampoline);
+	const apiDomain = await readByosDomain(publicClient, config.trampolineFactory);
 	const wallet = createWalletClient({ account, transport });
 	const signFn = (params: unknown) => wallet.signTypedData(params as never);
 	const binanceClient = new BinanceClient(
@@ -77,7 +76,7 @@ async function main() {
 	const subsolver = new BinanceSubsolver(
 		config,
 		orderbook,
-		new ByosClient(config.byosUrl, domain, signFn),
+		new ByosClient(config.byosUrl, apiDomain, signFn, account.address),
 		binanceClient,
 		trampoline as Address,
 		domain,
@@ -86,7 +85,6 @@ async function main() {
 		new RequestBudget(config.byosRequestsPerMinute, config.byosReadReserve),
 		orderFilter,
 		bidRoute,
-		buyTokenSweep,
 	);
 	await subsolver.synchronize(BigInt(Math.floor(Date.now() / 1000)));
 	if (config.discoveryMethod === "solve" && solveClient) {

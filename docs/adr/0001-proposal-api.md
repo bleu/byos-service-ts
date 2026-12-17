@@ -5,7 +5,7 @@ Status: accepted; revised 2026-08-14 (minBuyAmount/quoteBuyAmount split)
 Spec: docs/shared/design-document.md#proposal-api
       https://bleu.github.io/byos-docs/design-document#proposal-api
 
-> Ported from [`bleu/cow-byos-architecture` ADR-0004](https://github.com/bleu/cow-byos-architecture/blob/main/docs/adr/0004-proposal-api.md), where it was accepted during the grant proposal. The original ADR also settled the contract-side halves of this decision — the signature-gated `execute`, the EIP-712 `ProposalData` schema, and the factory-anchored domain. Those are owned and documented by [`bleu/byos-contracts` ADR-0005](https://github.com/bleu/byos-contracts/blob/main/docs/adr/0005-trampoline-execution-authority.md) and are only referenced here, not restated. This ADR keeps the service-owned decisions: the HTTP API surface, validation pipeline, rate limiting, process topology, and persistence.
+> Ported from [`bleu/cow-byos-architecture` ADR-0004](https://github.com/bleu/cow-byos-architecture/blob/main/docs/adr/0004-proposal-api.md), where it was accepted during the grant proposal. The original ADR also settled the contract-side halves of this decision — the signature-gated `execute`, the EIP-712 `ProposalData` schema, and the instance-scoped proposal domain. Those are owned and documented by [`bleu/byos-contracts` ADR-0005](https://github.com/bleu/byos-contracts/blob/main/docs/adr/0005-trampoline-execution-authority.md) and are only referenced here, not restated. This ADR keeps the service-owned decisions: the HTTP API surface, validation pipeline, rate limiting, process topology, and persistence.
 >
 > Revised 2026-07 during the COW-1159 review (COW-1173): ingestion validation switched from synchronous to asynchronous. The request path now does signature checking only; escrow and simulation run in a background validator. The original synchronous design is preserved under Alternatives.
 
@@ -24,7 +24,11 @@ The API surface, authentication model, rate limiting, process topology, and pers
 
 The recovered signer address IS the sub-solver's identity: it is the escrow key for collateral checks and the CREATE2 salt for its Trampoline instance. There is no separate `escrow_account` field and no delegation in v1 — a sub-solver who wants multiple strategies deposits separately per address.
 
-Signing structs and domain parameters are consumed from the contracts repo, never redefined here. No off-chain nonce bookkeeping — the nonce is a unique salt for signature uniqueness, mirroring the storage-free contract design.
+Signing structs and domain parameters are consumed from the contracts repo, never redefined here. Every proposal declares `subSolverAddress`, including EOA proposals: selecting the instance domain requires knowing the sub-solver before ECDSA recovery. The address is not trusted until signature verification succeeds. The former factory-domain recovery-only path was replaced by instance-scoped verification to address audit finding L1.
+
+At startup the service reads the factory's ERC-5267 domain for API authentication. For each proposal it resolves the declared address's instance through the configured factory and reads that instance's domain before ECDSA/EIP-1271 verification. This preserves the frozen chain ID after a chain-ID change, and domain-discovery failures reject admission with a retryable 503 rather than falling back to the factory domain. Read and cancellation signatures remain factory-scoped so their signer can still be recovered without a declared identity.
+
+Nonce consumption and cancellation are enforced on-chain by the instance. Clients use fresh nonces for independent proposals and replacements.
 
 ### Proposal payload shape: raw interactions
 

@@ -16,13 +16,14 @@ export interface ParsedProposal {
 	sellAmount: bigint;
 	minBuyAmount: bigint;
 	quoteBuyAmount: bigint;
+	gasLimit: bigint;
 	interactions: ContractInteraction[];
 	interactionsHash: Hex;
 	validUntil: bigint;
 	nonce: bigint;
 	signature: Hex;
-	/** Present when the sub-solver is an EIP-1271 contract signer. See ADR-0020. */
-	subSolverAddress?: Address;
+	/** Declared identity used to resolve the instance signing domain. */
+	subSolverAddress: Address;
 }
 
 /** Parses a CreateProposalRequest into domain-ready fields. */
@@ -50,14 +51,13 @@ export function parseCreateProposalRequest(body: CreateProposalRequest): ParsedP
 		sellAmount: BigInt(body.sellAmount),
 		minBuyAmount: BigInt(body.minBuyAmount),
 		quoteBuyAmount: BigInt(body.quoteBuyAmount),
+		gasLimit: BigInt(body.gasLimit),
 		interactions,
 		interactionsHash,
 		validUntil: BigInt(body.validUntil),
 		nonce: BigInt(body.nonce),
 		signature: hex(body.signature),
-		...(body.subSolverAddress !== undefined
-			? { subSolverAddress: body.subSolverAddress.toLowerCase() as Address }
-			: {}),
+		subSolverAddress: body.subSolverAddress.toLowerCase() as Address,
 	};
 }
 
@@ -72,6 +72,7 @@ export function proposalToGetResponse(p: Proposal) {
 		sellAmount: p.sellAmount.toString(),
 		minBuyAmount: p.minBuyAmount.toString(),
 		quoteBuyAmount: p.quoteBuyAmount.toString(),
+		gasLimit: p.gasLimit?.toString() ?? null,
 		interactions: p.interactions.map((i) => ({
 			target: i.target,
 			value: i.value.toString(),
@@ -85,6 +86,7 @@ export function proposalToGetResponse(p: Proposal) {
 		statusChangedAt: p.statusChangedAt.toISOString(),
 		...(p.rejectionReason ? { rejectionReason: p.rejectionReason } : {}),
 		...(p.gasUsed != null ? { gasUsed: p.gasUsed.toString() } : {}),
+		estimatedGas: p.estimatedGas?.toString() ?? null,
 		...(p.trampoline ? { trampoline: p.trampoline } : {}),
 		...(p.settlementTxHash ? { settlementTxHash: p.settlementTxHash } : {}),
 		...(p.penaltyTxHash ? { penaltyTxHash: p.penaltyTxHash } : {}),
@@ -112,12 +114,14 @@ export function proposalToMetadata(p: Proposal) {
 		sellAmount: p.sellAmount.toString(),
 		minBuyAmount: p.minBuyAmount.toString(),
 		quoteBuyAmount: p.quoteBuyAmount.toString(),
+		gasLimit: p.gasLimit?.toString() ?? null,
 		validUntil: p.validUntil.toString(),
 		status: p.status,
 		createdAt: p.createdAt.toISOString(),
 		statusChangedAt: p.statusChangedAt.toISOString(),
 		...(p.rejectionReason ? { rejectionReason: p.rejectionReason } : {}),
 		...(p.gasUsed != null ? { gasUsed: p.gasUsed.toString() } : {}),
+		estimatedGas: p.estimatedGas?.toString() ?? null,
 		...(p.trampoline ? { trampoline: p.trampoline } : {}),
 		...(p.settlementTxHash ? { settlementTxHash: p.settlementTxHash } : {}),
 		...(p.penaltyTxHash ? { penaltyTxHash: p.penaltyTxHash } : {}),

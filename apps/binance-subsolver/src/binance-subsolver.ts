@@ -18,7 +18,7 @@ import {
 import type pino from "pino";
 import { type Address, encodeFunctionData, erc20Abi, maxUint256 } from "viem";
 import type { BinanceClient } from "./binance-client.js";
-import { type BuyTokenSweep, encodeBuyTokenSweep } from "./buy-token-sweep.js";
+import { encodeBuyTokenSweep } from "./buy-token-sweep.js";
 import type { Config } from "./config.js";
 
 /** Per-order refresh cooldown; individual alternatives remain owned by BYOS. */
@@ -45,8 +45,8 @@ class BinanceProvider implements RouteProvider {
 			| "correlatedSlippageBps"
 			| "significantNativeTokenWei"
 			| "binanceQuoteConcurrency"
+			| "shouldSweepBuyTokens"
 		>,
-		private readonly buyTokenSweep?: BuyTokenSweep,
 	) {}
 
 	async quote(order: CandidateOrder): Promise<ProviderRoute | null> {
@@ -143,15 +143,8 @@ class BinanceProvider implements RouteProvider {
 						callData: swapTx.data,
 					});
 
-					if (this.buyTokenSweep) {
-						interactions.push(
-							...encodeBuyTokenSweep(
-								this.buyTokenSweep,
-								order.buyToken,
-								this.trampoline,
-								this.settlement,
-							),
-						);
+					if (this.config.shouldSweepBuyTokens) {
+						interactions.push(encodeBuyTokenSweep(order.buyToken, this.trampoline));
 					} else {
 						// Without sweeping, only the guaranteed minimum leaves the trampoline.
 						interactions.push({
@@ -168,6 +161,7 @@ class BinanceProvider implements RouteProvider {
 					await onRoute({
 						expectedBuyAmount: BigInt(quote.toTokenAmount),
 						quoteBuyAmount: minBuyAmount,
+						gasLimit: 1_000_000n,
 						minBuyAmount,
 						interactions,
 					});
@@ -207,18 +201,8 @@ export class BinanceSubsolver {
 		private readonly budget: RequestBudget,
 		private readonly orderFilter: OrderFilter,
 		private readonly bidRoute: RouteBidder,
-		buyTokenSweep?: BuyTokenSweep,
 	) {
-		if (config.shouldSweepBuyTokens && !buyTokenSweep) {
-			throw new Error("Buy-token sweeping requires a resolved Weiroll executor");
-		}
-		this.provider = new BinanceProvider(
-			binanceClient,
-			trampoline,
-			config.gpv2Settlement,
-			config,
-			config.shouldSweepBuyTokens ? buyTokenSweep : undefined,
-		);
+		this.provider = new BinanceProvider(binanceClient, trampoline, config.gpv2Settlement, config);
 	}
 
 	/** Refreshes proposal state; overlapping cycles share one in-progress read. */
@@ -336,6 +320,7 @@ export class BinanceSubsolver {
 							scaledLimitBuy: result.order.scaledLimitBuy.toString(),
 							minBuyAmount: result.route.minBuyAmount.toString(),
 							quoteBuyAmount: result.route.quoteBuyAmount.toString(),
+							gasLimit: (result.route.gasLimit ?? 5_000_000n).toString(),
 							interactions: result.route.interactions.length,
 						},
 						"Binance route found",
@@ -390,6 +375,7 @@ export class BinanceSubsolver {
 								sellAmount: proposal.sellAmount.toString(),
 								minBuyAmount: proposal.minBuyAmount.toString(),
 								quoteBuyAmount: proposal.quoteBuyAmount.toString(),
+								gasLimit: proposal.gasLimit.toString(),
 								validUntil: proposal.validUntil.toString(),
 								nonce: proposal.nonce.toString(),
 								interactions: proposal.interactions.length,

@@ -4,7 +4,7 @@ import { keccak256 } from "viem";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	createTestApp,
-	DOMAIN,
+	proposalDomainFor,
 	SIGN_FN,
 	SIGNER_ACCOUNT,
 	stubAuctionForOrder,
@@ -40,6 +40,7 @@ function makeBody(signature: Hex, subSolverAddress?: Address) {
 		sellAmount: SELL_AMOUNT.toString(),
 		minBuyAmount: MIN_BUY_AMOUNT.toString(),
 		quoteBuyAmount: QUOTE_BUY_AMOUNT.toString(),
+		gasLimit: "1000000",
 		interactions: INTERACTIONS.map((i) => ({
 			target: i.target,
 			value: i.value.toString(),
@@ -57,7 +58,7 @@ function digestForBody(body: ReturnType<typeof makeBody>): Hex {
 	const interactions = INTERACTIONS;
 	const interactionsHash = computeInteractionsHash(interactions);
 	return hashProposalData(
-		DOMAIN,
+		proposalDomainFor(body.subSolverAddress ?? SIGNER_ACCOUNT.address),
 		{
 			orderUidHash: keccak256(ORDER_UID),
 			sellToken: SELL_TOKEN,
@@ -65,6 +66,7 @@ function digestForBody(body: ReturnType<typeof makeBody>): Hex {
 			sellAmount: SELL_AMOUNT,
 			minBuyAmount: MIN_BUY_AMOUNT,
 			quoteBuyAmount: QUOTE_BUY_AMOUNT,
+			gasLimit: 1_000_000n,
 			validUntil: BigInt(body.validUntil),
 			nonce: BigInt(body.nonce),
 		},
@@ -100,10 +102,16 @@ describe("EIP-1271 contract sub-solvers", () => {
 				sellAmount: SELL_AMOUNT,
 				minBuyAmount: MIN_BUY_AMOUNT,
 				quoteBuyAmount: QUOTE_BUY_AMOUNT,
+				gasLimit: 1_000_000n,
 				validUntil,
 				nonce: n,
 			};
-			const sig = await signProposal(SIGN_FN, DOMAIN, proposal, INTERACTIONS);
+			const sig = await signProposal(
+				SIGN_FN,
+				proposalDomainFor(SIGNER_ACCOUNT.address),
+				proposal,
+				INTERACTIONS,
+			);
 
 			const resp = await app.publicApp.request("/proposals", {
 				method: "POST",
@@ -115,6 +123,7 @@ describe("EIP-1271 contract sub-solvers", () => {
 					sellAmount: SELL_AMOUNT.toString(),
 					minBuyAmount: MIN_BUY_AMOUNT.toString(),
 					quoteBuyAmount: QUOTE_BUY_AMOUNT.toString(),
+					gasLimit: "1000000",
 					interactions: INTERACTIONS.map((i) => ({
 						target: i.target,
 						value: i.value.toString(),

@@ -1,6 +1,12 @@
 import { and, count, desc, eq, gte, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import type { Db } from "./db";
-import { auditEvents, bufferEntries, proposalsLog, settlementAttempts } from "./schema";
+import {
+	auditEvents,
+	bufferEntries,
+	escrowIncidents,
+	proposalsLog,
+	settlementAttempts,
+} from "./schema";
 
 export interface DateRange {
 	from: Date;
@@ -26,6 +32,7 @@ export interface OverviewStats {
 	penalizedAmountWei: string;
 	nonSettlementDebitedCount: number;
 	bufferDebitedCount: number;
+	debitShortfallWei: string;
 }
 
 export async function getOverviewStats(
@@ -63,6 +70,7 @@ export async function getOverviewStats(
 				penalizedCount: sql<number>`COUNT(*) FILTER (WHERE event_type = 'penalized')`,
 				penalizedAmount: sql<string>`COALESCE(SUM((payload->>'amount')::numeric) FILTER (WHERE event_type = 'penalized'), 0)::text`,
 				nonSettlementDebitedCount: sql<number>`COUNT(*) FILTER (WHERE event_type = 'non_settlement_debited')`,
+				debitShortfall: sql<string>`COALESCE(SUM((payload->>'shortfall')::numeric) FILTER (WHERE event_type IN ('penalized', 'non_settlement_debited', 'buffer_debited')), 0)::text`,
 				bufferDebitedCount: sql<number>`COUNT(*) FILTER (WHERE event_type = 'buffer_debited')`,
 			})
 			.from(auditEvents)
@@ -97,6 +105,7 @@ export async function getOverviewStats(
 		penalizedAmountWei: penaltyStats?.penalizedAmount ?? "0",
 		nonSettlementDebitedCount: Number(penaltyStats?.nonSettlementDebitedCount ?? 0),
 		bufferDebitedCount: Number(penaltyStats?.bufferDebitedCount ?? 0),
+		debitShortfallWei: penaltyStats?.debitShortfall ?? "0",
 	};
 }
 
@@ -260,6 +269,9 @@ export interface ProposalDetail {
 		buyToken: string;
 		sellAmount: string;
 		minBuyAmount: string;
+		gasLimit: string | null;
+		gasUsed: number | null;
+		estimatedGas: string | null;
 		penaltyTxHash: string | null;
 		simulationFailureParams: unknown | null;
 	};
@@ -280,6 +292,9 @@ export async function getProposalDetail(db: Db, id: number): Promise<ProposalDet
 			buyToken: proposalsLog.buyToken,
 			sellAmount: proposalsLog.sellAmount,
 			minBuyAmount: proposalsLog.minBuyAmount,
+			gasLimit: proposalsLog.gasLimit,
+			gasUsed: proposalsLog.gasUsed,
+			estimatedGas: proposalsLog.estimatedGas,
 			settlementTxHash: proposalsLog.settlementTxHash,
 			penaltyTxHash: proposalsLog.penaltyTxHash,
 			simulationFailureParams: proposalsLog.simulationFailureParams,
@@ -316,4 +331,13 @@ export async function getPendingPenaltiesCount(db: Db): Promise<number> {
 		.from(settlementAttempts)
 		.where(eq(settlementAttempts.status, "eligible"));
 	return (row?.count ?? 0) + (nonSettlement?.count ?? 0);
+}
+
+export async function getEscrowIncidents(db: Db, subSolver?: string) {
+	return db
+		.select()
+		.from(escrowIncidents)
+		.where(subSolver ? eq(escrowIncidents.subSolver, subSolver.trim().toLowerCase()) : undefined)
+		.orderBy(desc(escrowIncidents.createdAt))
+		.limit(100);
 }

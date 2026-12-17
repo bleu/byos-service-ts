@@ -127,6 +127,62 @@
 			"when": 1796300000000,
 			"tag": "0017_non_settlement_gas_allowance",
 			"breakpoints": true
+		},
+		{
+			"idx": 18,
+			"version": "7",
+			"when": 1796600000000,
+			"tag": "0018_debit_collections",
+			"breakpoints": true
+		},
+		{
+			"idx": 19,
+			"version": "7",
+			"when": 1796700000000,
+			"tag": "0019_proposal_gas_limit",
+			"breakpoints": true
+		},
+		{
+			"idx": 20,
+			"version": "7",
+			"when": 1796800000000,
+			"tag": "0020_estimated_gas",
+			"breakpoints": true
+		},
+		{
+			"idx": 21,
+			"version": "7",
+			"when": 1796900000000,
+			"tag": "0021_replica_accounting",
+			"breakpoints": true
+		},
+		{
+			"idx": 22,
+			"version": "7",
+			"when": 1797000000000,
+			"tag": "0022_delivery_history",
+			"breakpoints": true
+		},
+		{
+			"idx": 23,
+			"version": "7",
+			"when": 1797100000000,
+			"tag": "0023_penalty_ledger",
+			"breakpoints": true
+		},
+		{
+			"idx": 24,
+			"version": "7",
+			"when": 1797200000000,
+			"tag": "0024_escrow_incidents",
+			"breakpoints": true
+		},
+		{
+			"idx": 25,
+			"version": "7",
+			"when": 1797300000000,
+			"tag": "0025_financial_review",
+			"breakpoints": true
 		}
 	]
 }

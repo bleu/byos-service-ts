@@ -52,14 +52,24 @@ Over-delivery (delivering more than `quoteBuyAmount`) produces a negative ledger
 
 A driver `Cancelled`/`Expired`/`Fail` notification for an `Executing` proposal is the trigger — the driver confirmed it began submitting ([ADR-0010](0010-settlement-outcome-source.md)) and then abandoned the settlement with no tx landing. The executing-*timeout* release ([ADR-0013](0013-proposal-lifecycle-and-retention.md)) is **not** charged: a lost notification is not proof of non-settlement.
 
-### Why proportional caps and concurrent admission
+### Why proportional caps and a lock at bid selection
 
 Use proportional penalty caps so smaller trades need less collateral. A flat
 entry floor and a separate exposure check preserve permissionless access.
 Track B remains inherently under-collateralized; gatekeeping is the primary defense.
 
-Keep admission concurrent to avoid serializing validation across replicas.
-Concurrent checks can overcommit escrow; BYOS accepts the resulting shortfall risk.
+Reserve the priced signed execution allowance plus the existing gas buffer for
+new proposals, rather than only the observed simulation gas. This aligns gas
+recovery and collateral incentives; it does not guarantee worst-case revert
+coverage because the execution budget is checked after the route runs. Preserve
+historical in-flight reserves without repricing their original terms.
+
+Keep validation concurrent so alternative routes can compete without tying up
+collateral. Serialize the final exposure check and proposal insert per sub-solver
+at `/solve` across all replicas. This closes the gap where several independently
+validated proposals can consume the same balance before any of them is persisted.
+The existing submitted row carries the bid's exposure inputs. Keep the estimated
+reserve for attributed reverts until the penalty worker records the actual liability.
 
 ## Alternatives considered
 
@@ -82,3 +92,23 @@ Concurrent checks can overcommit escrow; BYOS accepts the resulting shortfall ri
 - **The original fixed v1 policy is revised.** Announce policy changes before rollout and preserve penalties already recorded.
 - **36h sub-solver challenge window for Track B is tight.** Accepted — BYOS needs the remaining 36h of its 72h CoW window.
 - **The service tracks a 5x off-chain reserve against pending Track-B claims** ([contracts ADR-0002](https://github.com/bleu/byos-contracts/blob/main/docs/adr/0002-escrow-contract.md)): reserve calculation and proposal-eligibility math are a BYOS-service responsibility and a critical path.
+
+## V1 penalty accumulation
+
+Accumulate computed revert and confirmed non-settlement liabilities separately
+from signed delivery accounting. Delivery performance does not offset penalties.
+Collect the full outstanding penalty balance at `MIN_COLLATERAL / 5` or when
+penalties reduce available collateral below the minimum. Do not collect based
+only on age. Reserve known pending penalties before collection, including signed
+legacy operations and eligible abandonment evidence awaiting ledger insertion.
+
+A collection batch fixes membership and amount atomically. Retain individual
+source evidence and lock settlement attempts during signing/broadcast so late
+outcomes cannot silently authorize invalid abandonment charges. Signed conflicts
+require reconciliation. Preserve already signed operations at rollout rather than
+inserting a second liability. A partial collection closes that collection; the
+recorded collection shortfall is not debt against future deposits (ADR-0027).
+
+Persist financial audit events in the ledger outbox with stable identities.
+Invalidate balance caches across replicas on recorded collection and exclude
+previously validated candidates until they are resubmitted against current collateral.

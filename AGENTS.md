@@ -123,13 +123,13 @@ Five tiers, one command each. Everything but the unit tier needs `docker compose
 | Tier | Lives in | Command | Needs |
 |------|----------|---------|-------|
 | Unit | beside the source, in `__tests__/` | `pnpm test` | nothing |
-| DB | `apps/byos/src/**/*.db.test.ts` | `pnpm test:db` | Postgres |
+| DB | `apps/byos/src/**/*.db.test.ts` | `pnpm test:db` | Postgres, plus `pnpm build` for the CLI smoke test |
 | Redis | `apps/byos/src/**/*.redis.test.ts` | `pnpm test:redis` | Redis |
 | Integration | `tests/integration/` | `pnpm test:integration` | Postgres |
 | On-chain | `tests/onchain/` | `pnpm test:onchain` | anvil on PATH, `RUN_ONCHAIN_TESTS=1` |
 | E2E | `tests/e2e/` | `pnpm test:e2e` | `pnpm e2e:up` (full Docker stack) |
 
-The Redis tier shares one Redis, so each test namespaces its keys and sweeps them afterwards. The integration tier builds both Hono apps in-process — it does not need a running service. Every DB-backed test gets its own database; `apps/byos/test/setup.ts` creates it and sweeps stale ones. The on-chain tier self-skips without `RUN_ONCHAIN_TESTS=1`, which is why CI does not run it. The e2e tier requires the full CoW Protocol stack running in Docker (`pnpm e2e:up`).
+The Redis tier shares one Redis, so each test namespaces its keys and sweeps them afterwards. The integration tier builds both Hono apps in-process — it does not need a running service. Every DB-backed test gets its own database; `apps/byos/test/setup.ts` creates it and sweeps stale ones. The on-chain tier self-skips without `RUN_ONCHAIN_TESTS=1`. CI enables it and supplies the pinned offline-mode Anvil snapshot. The e2e tier requires the full CoW Protocol stack running in Docker (`pnpm e2e:up`).
 
 ### Wire format
 

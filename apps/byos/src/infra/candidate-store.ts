@@ -13,6 +13,7 @@ export interface Candidate {
 	sellAmount: bigint;
 	minBuyAmount: bigint;
 	quoteBuyAmount: bigint;
+	gasLimit: bigint;
 	sellToken: Address;
 	buyToken: Address;
 	interactions: ContractInteraction[];
@@ -23,6 +24,8 @@ export interface Candidate {
 	/** Auction this candidate was validated against. */
 	auctionId: number;
 	gasUsed: bigint;
+	/** Settlement gas priced using the signed execute-body allowance, before the buffer. */
+	estimatedGas: bigint;
 	trampoline: Address;
 	simulationBuyAmount: bigint | null;
 	/** Kept in memory until /solve selects this candidate for the driver. */

@@ -23,8 +23,8 @@ try:
         raise ValueError('Invalid deployment path')
     if mode not in ('release', 'build', 'deploy', 'logs', 'check-ports', 'delete-remote-env'):
         raise ValueError('Unknown deployment command')
-    if mode == 'release' and (len(args) != 2 or args[1] != '--all'):
-        raise ValueError('Usage: release-remote <full-sha> --all')
+    if mode == 'release' and (len(args) != 2 or args[1] not in ('--all', '--staging')):
+        raise ValueError('Usage: release-remote <full-sha> (--all | --staging)')
     if mode == 'build' and len(args) > 1:
         raise ValueError('Usage: build-remote [full-sha]')
     if mode in ('release', 'build') and args and not re.fullmatch(r'[0-9a-f]{40}', args[0]):
@@ -41,7 +41,8 @@ try:
     if mode in ('release', 'build'):
         if git('diff', '--quiet', 'HEAD', '--', check=False):
             raise ValueError('Tracked checkout modifications block release')
-        git('fetch', 'origin', 'main')
+        branch = 'dev' if mode == 'release' and args[1] == '--staging' else 'main'
+        git('fetch', 'origin', branch)
         sha = args[0] if args else git('rev-parse', 'refs/remotes/origin/main', capture=True)
         if not args:
             print(f'Building remote origin/main revision {sha} (manual build; no CI claim)', flush=True)

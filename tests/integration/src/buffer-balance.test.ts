@@ -33,8 +33,10 @@ describe("GET /buffer-balance", () => {
 		const { status, body } = await getBufferBalance();
 		expect(status).toBe(200);
 		expect(body.outstandingBalance).toBe("0");
+		expect(body.pendingPenaltyBalance).toBe("0");
 		expect(body.threshold).toBeDefined();
 		expect(body.entries).toEqual([]);
+		expect(body.slippage).toEqual({ positiveAmount: "0", negativeAmount: "0", netAmount: "0" });
 	});
 
 	it("returns uncleared entries for the authenticated subsolver", async () => {
@@ -46,6 +48,7 @@ describe("GET /buffer-balance", () => {
 			status: "settled",
 			minBuyAmount: 900n,
 			quoteBuyAmount: 1000n,
+			gasLimit: 1_000_000n,
 			settlementTxHash: `0x${"a1".repeat(32)}`,
 		});
 
@@ -81,6 +84,7 @@ describe("GET /buffer-balance", () => {
 			status: "settled",
 			minBuyAmount: 900n,
 			quoteBuyAmount: 1000n,
+			gasLimit: 1_000_000n,
 			settlementTxHash: `0x${"a2".repeat(32)}`,
 		});
 
@@ -110,6 +114,7 @@ describe("GET /buffer-balance", () => {
 			status: "settled",
 			minBuyAmount: 900n,
 			quoteBuyAmount: 1000n,
+			gasLimit: 1_000_000n,
 			settlementTxHash: `0x${"a3".repeat(32)}`,
 		});
 
@@ -136,5 +141,29 @@ describe("GET /buffer-balance", () => {
 	it("rejects requests without a signature", async () => {
 		const resp = await app.publicApp.request("/buffer-balance");
 		expect(resp.status).toBe(400);
+	});
+	it("reports pending penalties independently of delivery credits", async () => {
+		const subSolver = SIGNER_ACCOUNT.address;
+		const orderUid = `0x${"e9".repeat(56)}`;
+		const id = await seedProposal(app.ctx.db, { subSolver, orderUid, status: "settled" });
+		await store.insertBufferEntry(app.ctx.db, {
+			subSolver,
+			proposalId: id,
+			orderUid,
+			buyToken: subSolver,
+			delta: "1050",
+			gap: "-50",
+			nativeTokenAmount: "-50",
+		});
+		await store.createDebitOperation(app.ctx.db, {
+			sourceKind: "revert",
+			sourceId: "pending-balance-test",
+			subSolver,
+			amount: 17n,
+			reason: `0x${"a1".repeat(32)}`,
+		});
+		const { body } = await getBufferBalance();
+		expect(body.pendingPenaltyBalance).toBe("17");
+		expect(body.slippage).toMatchObject({ positiveAmount: "50" });
 	});
 });

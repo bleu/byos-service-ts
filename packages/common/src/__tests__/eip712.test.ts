@@ -1,5 +1,5 @@
 import type { Address, Hex } from "viem";
-import { createWalletClient, http, keccak256 } from "viem";
+import { createWalletClient, hashDomain, http, keccak256 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { foundry } from "viem/chains";
 import { describe, expect, it } from "vitest";
@@ -33,7 +33,7 @@ describe("EIP-712", () => {
 		it("matches the on-chain PROPOSAL_TYPEHASH constant", () => {
 			const manual = keccak256(
 				new TextEncoder().encode(
-					"ProposalData(bytes32 orderUidHash,address sellToken,address buyToken,uint256 sellAmount,uint256 minBuyAmount,uint256 quoteBuyAmount,bytes32 interactionsHash,uint256 validUntil,uint256 nonce)",
+					"ProposalData(bytes32 orderUidHash,address sellToken,address buyToken,uint256 sellAmount,uint256 minBuyAmount,uint256 quoteBuyAmount,bytes32 interactionsHash,uint256 validUntil,uint256 nonce,uint256 gasLimit)",
 				),
 			);
 			expect(manual).toBe(PROPOSAL_TYPEHASH);
@@ -63,6 +63,22 @@ describe("EIP-712", () => {
 	describe("contract test vectors", () => {
 		const domain = byosDomain(vectors.domain.chainId, vectors.domain.verifyingContract as Address);
 
+		it("domain fields reproduce the contract-provided separator", () => {
+			expect(
+				hashDomain<Record<string, unknown>>({
+					domain,
+					types: {
+						EIP712Domain: [
+							{ name: "name", type: "string" },
+							{ name: "version", type: "string" },
+							{ name: "chainId", type: "uint256" },
+							{ name: "verifyingContract", type: "address" },
+						],
+					},
+				}),
+			).toBe(vectors.domain.domainSeparator);
+		});
+
 		for (const [i, vector] of vectors.vectors.entries()) {
 			it(`vector ${i}: interactions hash matches`, () => {
 				const interactions: ContractInteraction[] = vector.interactions.map((ix) => ({
@@ -82,6 +98,7 @@ describe("EIP-712", () => {
 					sellAmount: BigInt(vector.sellAmount),
 					minBuyAmount: BigInt(vector.minBuyAmount),
 					quoteBuyAmount: BigInt(vector.quoteBuyAmount),
+					gasLimit: BigInt(vector.gasLimit),
 					validUntil: BigInt(vector.validUntil),
 					nonce: BigInt(vector.nonce),
 				};
@@ -99,6 +116,7 @@ describe("EIP-712", () => {
 					sellAmount: BigInt(vector.sellAmount),
 					minBuyAmount: BigInt(vector.minBuyAmount),
 					quoteBuyAmount: BigInt(vector.quoteBuyAmount),
+					gasLimit: BigInt(vector.gasLimit),
 					validUntil: BigInt(vector.validUntil),
 					nonce: BigInt(vector.nonce),
 				};
@@ -128,6 +146,7 @@ describe("EIP-712", () => {
 				sellAmount: 1_000_000n,
 				minBuyAmount: 990_000n,
 				quoteBuyAmount: 990_000n,
+				gasLimit: 1_000_000n,
 				validUntil: 1_700_000_000n,
 				nonce: 42n,
 			};
@@ -166,6 +185,7 @@ describe("EIP-712", () => {
 				sellAmount: 500_000n,
 				minBuyAmount: 495_000n,
 				quoteBuyAmount: 495_000n,
+				gasLimit: 1_000_000n,
 				validUntil: 1_700_000_000n,
 				nonce: 1n,
 			};

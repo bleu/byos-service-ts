@@ -37,8 +37,8 @@ export async function getEscrowBalances(
 		contracts: addresses.map((address) => ({
 			address: escrowAddress as Address,
 			abi: EscrowAbi,
-			functionName: "effectiveBalance",
-			args: [address],
+			functionName: "effectiveBalance" as const,
+			args: [address] as const,
 		})),
 		batchSize: 0,
 	});

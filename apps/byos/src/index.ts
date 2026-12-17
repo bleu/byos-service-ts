@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { randomUUID } from "node:crypto";
 import type { Server } from "node:http";
+import { makeEip1271Verifier, makeProposalDomainResolver, readByosDomain } from "@byos/common";
 import { serve } from "@hono/node-server";
 import pino from "pino";
 import { parseConfig, proposalLimitsFromConfig } from "./config.js";
@@ -8,7 +9,7 @@ import { buildContext } from "./context.js";
 import { createInternalApp, createPublicApp } from "./infra/api/index.js";
 import { CandidateStore } from "./infra/candidate-store.js";
 import { slackMessage } from "./infra/formatters.js";
-import { createAuditWorker } from "./infra/jobs/audit-worker.js";
+import { createAuditWorker, enqueueAuditEvent } from "./infra/jobs/audit-worker.js";
 import { createBalanceRefreshWorker } from "./infra/jobs/balance-refresh.js";
 import { createOutcomeWorker } from "./infra/jobs/outcome-worker.js";
 import { createPenaltyWorker } from "./infra/jobs/penalty.js";
@@ -37,7 +38,11 @@ async function main() {
 	// Singleton in-memory candidate store — shared between public and internal apps.
 	const candidateStore = new CandidateStore();
 
+	const apiDomain = await readByosDomain(ctx.publicClient, ctx.trampolineFactory);
 	const publicApp = createPublicApp({
+		apiDomain,
+		proposalDomain: makeProposalDomainResolver(ctx.publicClient, ctx.trampolineFactory),
+		verifyEip1271: makeEip1271Verifier(ctx.publicClient),
 		proposalLimits: proposalLimitsFromConfig(config),
 		db: ctx.db,
 		chainId: config.CHAIN_ID,
@@ -124,6 +129,23 @@ async function main() {
 		minCollateral: ctx.minCollateralWei,
 		workerId: `penalty-${randomUUID()}`,
 		onAuditEvent: ctx.onAuditEvent,
+		enqueueFinancialAudit: (event) => enqueueAuditEvent(ctx.queues.audit, event),
+		notifyIncident:
+			config.SLACK_TOKEN && config.SLACK_CHANNEL
+				? async (text, id) => {
+						await ctx.queues.slackNotification.add(
+							"escrow-incident",
+							{ text: `Chain ${config.CHAIN_ID}\n${text}` },
+							{
+								jobId: id,
+								attempts: 5,
+								backoff: { type: "exponential", delay: 2000 },
+								removeOnComplete: { age: 7 * 24 * 3600, count: 1000 },
+								removeOnFail: false,
+							},
+						);
+					}
+				: undefined,
 		logger: logger.child({ worker: "penalty" }),
 	});
 

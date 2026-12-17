@@ -73,6 +73,11 @@ export const MAX_PROPOSAL_LIFETIME_SECS = 300;
 
 export const DOMAIN = byosDomain(CHAIN_ID, TRAMPOLINE_FACTORY);
 
+/** Deterministic stand-in for factory.addressOf in mocked-blockchain integration tests. */
+export function proposalDomainFor(subSolver: Address) {
+	return byosDomain(CHAIN_ID, `0x${keccak256(subSolver.toLowerCase() as Hex).slice(-40)}`);
+}
+
 // Anvil default accounts
 export const SIGNER_KEY =
 	"0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80" as Hex;
@@ -115,6 +120,8 @@ export interface TestAppOverrides {
 	floorWei?: bigint;
 	/** Inline validator. Defaults to acceptAll (accepts every proposal). */
 	validator?: ValidateProposal;
+	minCollateral?: bigint;
+	collateralRatioBps?: bigint;
 	/** EIP-1271 verifier mock. Omit to simulate a deployment without EIP-1271 support. */
 	verifyEip1271?: Eip1271Verifier;
 }
@@ -142,10 +149,13 @@ export async function createTestApp(overrides: TestAppOverrides = {}): Promise<T
 
 	const appCtx = {
 		db: ctx.db,
+		apiDomain: DOMAIN,
+		proposalDomain: async (subSolver: Address) => proposalDomainFor(subSolver),
 		chainId: CHAIN_ID,
 		trampolineFactory: TRAMPOLINE_FACTORY,
 		maxProposalLifetimeSecs: MAX_PROPOSAL_LIFETIME_SECS,
-		cL: 10_000_000_000_000_000n, // 0.01 ETH — mainnet c_L
+		cL: overrides.minCollateral ?? 10_000_000_000_000_000n,
+		collateralRatioBps: overrides.collateralRatioBps,
 		validator: overrides.validator ?? acceptAll,
 		candidateStore,
 		onAuditEvent: (e: AuditEvent) => auditEvents.push(e),
@@ -170,6 +180,7 @@ export interface ProposalOverrides {
 	sellAmount?: bigint;
 	minBuyAmount?: bigint;
 	quoteBuyAmount?: bigint;
+	gasLimit?: bigint;
 	validUntil?: bigint;
 	nonce?: bigint;
 	interactions?: ContractInteraction[];
@@ -177,7 +188,12 @@ export interface ProposalOverrides {
 
 let submissionNonce = 0n;
 
-export async function signAndSubmitProposal(app: Hono, overrides?: ProposalOverrides) {
+export async function signAndSubmitProposal(
+	app: Hono,
+	overrides?: ProposalOverrides,
+	options: { signer?: typeof SIGNER_ACCOUNT; setAuction?: (uid: Hex) => void } = {},
+) {
+	const signer = options.signer ?? SIGNER_ACCOUNT;
 	const orderUid = overrides?.orderUid ?? (`0x${"ab".repeat(56)}` as Hex);
 	const sellToken: Address = overrides?.sellToken ?? "0x1111111111111111111111111111111111111111";
 	const buyToken: Address = overrides?.buyToken ?? "0x2222222222222222222222222222222222222222";
@@ -205,18 +221,26 @@ export async function signAndSubmitProposal(app: Hono, overrides?: ProposalOverr
 		sellAmount,
 		minBuyAmount,
 		quoteBuyAmount,
+		gasLimit: overrides?.gasLimit ?? 1_000_000n,
 		validUntil,
 		nonce,
 	};
-	const signature = await signProposal(SIGN_FN, DOMAIN, proposal, interactions);
+	const signature = await signProposal(
+		makeSignFn(signer),
+		proposalDomainFor(signer.address),
+		proposal,
+		interactions,
+	);
 
 	const body = {
+		subSolverAddress: signer.address,
 		orderUid,
 		sellToken,
 		buyToken,
 		sellAmount: sellAmount.toString(),
 		minBuyAmount: minBuyAmount.toString(),
 		quoteBuyAmount: quoteBuyAmount.toString(),
+		gasLimit: (overrides?.gasLimit ?? 1_000_000n).toString(),
 		interactions: interactions.map((i) => ({
 			target: i.target,
 			value: i.value.toString(),
@@ -228,7 +252,7 @@ export async function signAndSubmitProposal(app: Hono, overrides?: ProposalOverr
 	};
 
 	// Ensure POST /proposals finds this order in the active auction.
-	stubAuctionForOrder(orderUid);
+	(options.setAuction ?? stubAuctionForOrder)(orderUid);
 
 	const response = await app.request("/proposals", {
 		method: "POST",
@@ -259,9 +283,11 @@ export async function seedProposal(
 		sellAmount?: bigint;
 		minBuyAmount?: bigint;
 		quoteBuyAmount?: bigint;
+		gasLimit?: bigint;
 		sellToken?: Address;
 		buyToken?: Address;
 		gasUsed?: bigint | null;
+		estimatedGas?: bigint | null;
 		trampoline?: Address | null;
 		settlementTxHash?: string | null;
 		penaltyTxHash?: string | null;
@@ -297,6 +323,7 @@ export async function seedProposal(
 					sellAmount: sellAmount.toString(),
 					minBuyAmount: minBuyAmount.toString(),
 					quoteBuyAmount: quoteBuyAmount.toString(),
+					gasLimit: (overrides?.gasLimit ?? 1_000_000n).toString(),
 					sellToken: sellToken.toLowerCase(),
 					buyToken: buyToken.toLowerCase(),
 					interactions:
@@ -308,6 +335,7 @@ export async function seedProposal(
 					status,
 					rejectionReason: overrides.rejectionReason ?? null,
 					gasUsed: gasUsed != null ? Number(gasUsed) : null,
+					estimatedGas: (overrides.estimatedGas ?? gasUsed)?.toString() ?? null,
 					trampoline: trampoline?.toLowerCase() ?? null,
 					settlementTxHash: overrides.settlementTxHash?.toLowerCase() ?? null,
 					penaltyTxHash: overrides.penaltyTxHash?.toLowerCase() ?? null,
@@ -335,6 +363,7 @@ export async function seedProposal(
 			sellAmount,
 			minBuyAmount,
 			quoteBuyAmount,
+			gasLimit: overrides.gasLimit ?? 1_000_000n,
 			sellToken,
 			buyToken,
 			interactions: overrides.interactions ?? [],
@@ -344,6 +373,7 @@ export async function seedProposal(
 			signature: overrides.signature ?? (`0x${"00".repeat(65)}` as Hex),
 			auctionId,
 			gasUsed: gasUsed ?? 200_000n,
+			estimatedGas: overrides.estimatedGas ?? gasUsed ?? 200_000n,
 			trampoline: (trampoline ?? "0x0000000000000000000000000000000000001234") as Address,
 			simulationBuyAmount: overrides.simulationBuyAmount ?? null,
 			sellTokenRefPrice: overrides.sellTokenRefPrice ?? "1000000000000000000",

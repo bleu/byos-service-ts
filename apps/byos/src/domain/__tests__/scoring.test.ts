@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	type Candidate,
 	effectiveGas,
+	estimateGas,
 	GAS_BUFFER,
 	scaledToFill,
 	scoreProposal,
@@ -198,5 +199,29 @@ describe("scoring", () => {
 			);
 			expect(result).toBeNull();
 		});
+	});
+});
+
+describe("signed execution allowance pricing", () => {
+	it("replaces measured execute gas with the signed budget and adds the buffer once", () => {
+		expect(estimateGas(200_000n, 100_000n, 1_000_000n)).toBe(1_100_000n);
+		expect(effectiveGas(estimateGas(200_000n, 100_000n, 1_000_000n)!)).toBe(1_130_000n);
+	});
+	it("preserves simulation refunds, including a negative outside-body residual", () => {
+		expect(estimateGas(160_000n, 150_000n, 1_000_000n)).toBe(1_010_000n);
+		expect(estimateGas(80_000n, 100_000n, 100_000n)).toBe(80_000n);
+		expect(estimateGas(80_000n, 100_000n, 110_000n)).toBe(90_000n);
+	});
+	it("keeps uint256-derived estimates exact without an extra policy maximum", () => {
+		const limit = 2n ** 256n - 1n;
+		expect(estimateGas(200_000n, 100_000n, limit)).toBe(limit + 100_000n);
+	});
+	it.each([
+		[0n, 1n, 1n],
+		[1n, 0n, 1n],
+		[1n, 2n, 1n],
+		[-1n, 1n, 1n],
+	])("rejects invalid measurements %s/%s/%s", (total, execute, limit) => {
+		expect(estimateGas(total, execute, limit)).toBeNull();
 	});
 });

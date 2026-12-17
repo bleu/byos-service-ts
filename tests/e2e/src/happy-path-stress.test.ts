@@ -1,14 +1,10 @@
-import { TrampolineFactoryAbi } from "@byos/common";
-import { E2E_FIXTURES } from "./helpers/fixtures.js";
-import { assertE2ePrerequisites } from "./helpers/prerequisites.js";
-import { createTimingLog } from "./helpers/timing.js";
 /**
  * Settlement correctness under a burst: every order fills on-chain and BYOS records success.
  * Run pnpm test:e2e with the full stack running.
  * Use E2E_STRESS_ORDERS to choose the burst size (default 70).
  */
 
-import { TrampolineAbi } from "@byos/common";
+import { TrampolineAbi, TrampolineFactoryAbi } from "@byos/common";
 import {
 	type Address,
 	createWalletClient,
@@ -29,8 +25,12 @@ import {
 } from "./helpers/byos.js";
 import { anvilMainnet, publicClient } from "./helpers/clients.js";
 import { ACCOUNTS, CONFIG, CONTRACTS } from "./helpers/config.js";
+import { topUpToken } from "./helpers/financial.js";
+import { E2E_FIXTURES } from "./helpers/fixtures.js";
 import { buildSellInteractions } from "./helpers/interactions.js";
 import { cancelOrders, getAmountsOut, signAndSubmitOrder } from "./helpers/orderbook.js";
+import { assertE2ePrerequisites } from "./helpers/prerequisites.js";
+import { createTimingLog } from "./helpers/timing.js";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -43,7 +43,9 @@ const trampolines: Address[] = [];
 
 const SELL_TOKEN = CONTRACTS.usdc;
 const BUY_TOKEN = CONTRACTS.weth;
-const SELL_AMOUNT = 10_000_000n; // 10 USDC (6 dec)
+// Leave room for the priced execution allowance as the auction gas price moves.
+const SELL_AMOUNT = 100_000_000n; // 100 USDC (6 dec)
+const EXECUTION_GAS_LIMIT = 250_000n;
 
 // ── Wallets ───────────────────────────────────────────────────────────────────
 
@@ -71,6 +73,11 @@ const subSolvers = [
 
 beforeAll(async () => {
 	const timing = createTimingLog("stress setup");
+	await topUpToken(
+		ACCOUNTS.trader.address,
+		SELL_TOKEN,
+		BigInt(N) * SELL_AMOUNT + E2E_FIXTURES.stress.seedUsdc,
+	);
 	await Promise.all([
 		assertE2ePrerequisites(E2E_FIXTURES.standard),
 		assertE2ePrerequisites(E2E_FIXTURES.stress),
@@ -103,9 +110,10 @@ it(`all ${N} concurrent orders settle with overlapping sub-solver proposals`, {
 	const timing = createTimingLog(`stress ${N} orders`);
 	// 1. Quote — read-only, instant.
 	const amounts = await getAmountsOut(publicClient, SELL_AMOUNT, [SELL_TOKEN, BUY_TOKEN]);
-	const quoteBuyAmount = amounts[1];
-	if (quoteBuyAmount === undefined) throw new Error("missing quote buy amount");
-	const minBuyAmount = (quoteBuyAmount * 9990n) / 10000n; // Floor leaves room for the competing quote.
+	const expectedBuyAmount = amounts[1];
+	if (expectedBuyAmount === undefined) throw new Error("missing quote buy amount");
+	// Earlier fills in the burst can lower the router output for later orders.
+	const quoteBuyAmount = (expectedBuyAmount * 99n) / 100n;
 
 	// 2. Submit N orders in parallel.
 	//    Each gets a unique validTo so the GPv2 UID is distinct (no on-chain nonce needed).
@@ -147,11 +155,19 @@ it(`all ${N} concurrent orders settle with overlapping sub-solver proposals`, {
 			winner: subSolverIndex === winner,
 		}));
 	});
-	const interactions = buildSellInteractions(SELL_TOKEN, BUY_TOKEN, SELL_AMOUNT, minBuyAmount);
 	const proposalResults = await submitProposalBurstUntilSettled(
 		assignments.map((assignment) => {
 			const subSolver = subSolvers[assignment.subSolverIndex];
 			if (!subSolver) throw new Error("missing sub-solver");
+			const signedBuyAmount = assignment.winner
+				? quoteBuyAmount
+				: (quoteBuyAmount * 9995n) / 10000n;
+			const interactions = buildSellInteractions(
+				SELL_TOKEN,
+				BUY_TOKEN,
+				SELL_AMOUNT,
+				signedBuyAmount,
+			);
 			return {
 				...assignment,
 				params: {
@@ -160,8 +176,9 @@ it(`all ${N} concurrent orders settle with overlapping sub-solver proposals`, {
 					sellToken: SELL_TOKEN,
 					buyToken: BUY_TOKEN,
 					sellAmount: SELL_AMOUNT,
-					minBuyAmount,
-					quoteBuyAmount: assignment.winner ? quoteBuyAmount : (quoteBuyAmount * 9995n) / 10000n,
+					minBuyAmount: signedBuyAmount,
+					quoteBuyAmount: signedBuyAmount,
+					gasLimit: EXECUTION_GAS_LIMIT,
 					interactions,
 					validUntilOffset: 300,
 				},

@@ -528,8 +528,8 @@ def compose(config, *args, capture=True):
 
 def deploy(root, state, args, check_only=False):
     require(
-        args and (args == ["--all"] or not args[0].startswith("-")),
-        "Usage: deploy <project> [services...] | --all",
+        args and (args in (["--all"], ["--staging"]) or not args[0].startswith("-")),
+        "Usage: deploy <project> [services...] | --all | --staging",
     )
     record = None if check_only else provenance(root, state)
     desired = manifest(root)
@@ -551,8 +551,12 @@ def deploy(root, state, args, check_only=False):
                     f"{project}: saved deployment uses a different Compose project; migrate it explicitly before deployment",
                 )
         validate_existing_volumes(configs, containers)
-    targets = list(desired) if args == ["--all"] else [name(args[0])]
-    if args != ["--all"]:
+    if args == ["--staging"]:
+        targets = [project for project in desired if "staging" in project]
+    elif args == ["--all"]:
+        targets = list(desired)
+    else:
+        targets = [name(args[0])]
         require(targets[0] in desired, "Project is not declared in manifest")
         require(
             all(s in desired[targets[0]] for s in args[1:]),
@@ -571,7 +575,7 @@ def deploy(root, state, args, check_only=False):
         previous = saved["projects"].get(project)
         selected = (
             list(config["services"])
-            if args == ["--all"] or len(args) == 1
+            if len(args) == 1
             else args[1:]
         )
         # A crash after Compose partially creates containers must still leave enough
@@ -645,12 +649,15 @@ def main():
     if mode in ("build", "release"):
         require(
             len(args) == (2 if mode == "release" else 1),
-            "Usage: release <sha> --all | build [sha]",
+            "Usage: release <sha> (--all | --staging) | build [sha]",
         )
-        require(mode != "release" or args[1] == "--all", "Release requires --all")
+        require(
+            mode != "release" or args[1] in ("--all", "--staging"),
+            "Release requires --all or --staging",
+        )
         build(root, state, args[0])
         if mode == "release":
-            deploy(root, state, ["--all"])
+            deploy(root, state, args[1:])
     elif mode in ("deploy", "check-ports"):
         deploy(
             root,

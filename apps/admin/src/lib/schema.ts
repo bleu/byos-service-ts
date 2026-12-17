@@ -22,6 +22,7 @@ export const proposals = pgTable(
 		sellAmount: text("sell_amount").notNull(),
 		minBuyAmount: text("min_buy_amount").notNull(),
 		quoteBuyAmount: text("quote_buy_amount").notNull(),
+		gasLimit: text("gas_limit"),
 		sellToken: text("sell_token").notNull(),
 		buyToken: text("buy_token").notNull(),
 		interactions: jsonb().notNull(),
@@ -32,6 +33,7 @@ export const proposals = pgTable(
 		status: text().notNull(),
 		rejectionReason: text("rejection_reason"),
 		gasUsed: bigint("gas_used", { mode: "number" }),
+		estimatedGas: text("estimated_gas"),
 		trampoline: text(),
 		settlementTxHash: text("settlement_tx_hash"),
 		penaltyTxHash: text("penalty_tx_hash"),
@@ -58,6 +60,7 @@ export const proposalsLog = pgTable(
 		sellAmount: text("sell_amount").notNull(),
 		minBuyAmount: text("min_buy_amount").notNull(),
 		quoteBuyAmount: text("quote_buy_amount").notNull(),
+		gasLimit: text("gas_limit"),
 		sellToken: text("sell_token").notNull(),
 		buyToken: text("buy_token").notNull(),
 		interactions: jsonb().notNull(),
@@ -68,6 +71,7 @@ export const proposalsLog = pgTable(
 		status: text().notNull(),
 		rejectionReason: text("rejection_reason"),
 		gasUsed: bigint("gas_used", { mode: "number" }),
+		estimatedGas: text("estimated_gas"),
 		trampoline: text(),
 		settlementTxHash: text("settlement_tx_hash"),
 		penaltyTxHash: text("penalty_tx_hash"),
@@ -131,4 +135,16 @@ export const bufferEntries = pgTable(
 export const settlementAttempts = pgTable("settlement_attempts", {
 	id: bigserial({ mode: "number" }).primaryKey(),
 	status: text().notNull(),
+});
+
+export const escrowIncidents = pgTable("escrow_incidents", {
+	id: bigserial({ mode: "number" }).primaryKey(),
+	operationId: bigint("operation_id", { mode: "number" }).notNull(),
+	kind: text().notNull(),
+	subSolver: text("sub_solver").notNull(),
+	status: text().notNull(),
+	details: jsonb().notNull(),
+	pauseOperationId: bigint("pause_operation_id", { mode: "number" }),
+	createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+	updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
 });

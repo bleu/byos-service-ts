@@ -185,11 +185,19 @@ export function createSolveRoute(config: SolveConfig) {
 					})()
 				: null;
 
+		let collectionTimes: Map<string, Date> | undefined;
 		const solutions: Solution[] = [];
 		const selectedCandidateIds: number[] = [];
 		const selectedOrderUids = new Set<string>();
+		const minCollateral = config.minCollateral ?? 10n ** 16n;
+		const collateralRatioBps = config.collateralRatioBps ?? 4n;
+		const bidOrders: {
+			order: AuctionOrder;
+			options: { solution: Solution; bid: store.BidOption }[];
+		}[] = [];
 
 		for (const order of auction.orders) {
+			if (selectedOrderUids.has(order.uid.toLowerCase())) continue;
 			// Also exclude cached candidates validated before this policy was deployed.
 			if (isSameAssetOrder(order, config.chainId)) continue;
 			// Guard cached candidates too: general Atomic Bundles are not supported yet.
@@ -215,11 +223,18 @@ export function createSolveRoute(config: SolveConfig) {
 
 			const now = BigInt(Math.floor(Date.now() / 1000));
 
-			let bestScore = 0n;
-			let bestCandidate: Candidate | null = null;
-			let bestCut: ReturnType<typeof gasCutSize> = null;
+			const ranked: {
+				candidate: Candidate;
+				score: bigint;
+				cut: NonNullable<ReturnType<typeof gasCutSize>>;
+			}[] = [];
 
 			for (const candidate of candidates) {
+				// V1 must also exclude loose candidates admitted before the configuration cutover.
+				if (candidate.minBuyAmount !== candidate.quoteBuyAmount) continue;
+				collectionTimes ??= await store.latestCollections(config.db);
+				const lastCollection = collectionTimes.get(candidate.subSolver.toLowerCase());
+				if (lastCollection && candidate.createdAt <= lastCollection) continue;
 				// Skip expired
 				if (candidate.validUntil <= now) continue;
 
@@ -237,7 +252,7 @@ export function createSolveRoute(config: SolveConfig) {
 					if (exceeds) continue;
 				}
 
-				const gasCost = effectiveGas(candidate.gasUsed) * auctionGasPrice;
+				const gasCost = effectiveGas(candidate.estimatedGas) * auctionGasPrice;
 				const effectiveBuy =
 					candidate.simulationBuyAmount != null &&
 					candidate.simulationBuyAmount < candidate.quoteBuyAmount
@@ -262,68 +277,81 @@ export function createSolveRoute(config: SolveConfig) {
 				const cut = gasCutSize(scaled, sellTokenPrice);
 				if (!cut) continue;
 
-				if (score > bestScore) {
-					bestScore = score;
-					bestCandidate = candidate;
-					bestCut = cut;
-				}
+				ranked.push({ candidate, score, cut });
 			}
 
-			if (!bestCandidate || !bestCut) continue;
-
-			const solution = buildSolution(
-				bestCandidate.id,
+			ranked.sort((a, b) => (a.score > b.score ? -1 : a.score < b.score ? 1 : 0));
+			const options = ranked.flatMap(({ candidate, cut }) => {
+				const solution = buildSolution(candidate.id, order, candidate, candidate.gasUsed, cut);
+				return solution ? [{ candidate, solution }] : [];
+			});
+			if (options.length === 0) continue;
+			selectedOrderUids.add(order.uid.toLowerCase());
+			bidOrders.push({
 				order,
-				bestCandidate,
-				bestCandidate.gasUsed,
-				bestCut,
-			);
-			if (!solution) continue;
-
-			// For real auctions: insert as submitted before returning the solution.
-			// Quote requests skip DB writes entirely.
-			if (auctionId !== null) {
-				const buyTokenRefPrice = auction.tokens[order.buyToken]?.referencePrice ?? "0";
-				try {
-					await store.insertAsSubmitted(
-						config.db,
-						bestCandidate,
-						buyTokenRefPrice,
-						{
+				options: options.map(({ candidate, solution }) => ({
+					solution,
+					bid: {
+						candidate,
+						buyTokenRefPrice: auction.tokens[order.buyToken]?.referencePrice ?? "0",
+						solutionPrices: {
 							sellTokenRefPrice: tokenInfo?.referencePrice ?? "0",
 							surplusTokenRefPrice: surplusTokenInfo?.referencePrice ?? "0",
 							auctionGasPrice: auctionGasPrice.toString(),
 							clearingPrices: solution.prices,
 						},
-						tokenInfo?.referencePrice && BigInt(tokenInfo.referencePrice) > 0n
-							? perProposalCL(
-									bestCandidate.sellAmount,
-									BigInt(tokenInfo.referencePrice),
-									config.collateralRatioBps ?? 4n,
-									config.minCollateral ?? 10n ** 16n,
-								)
-							: null,
-					);
-				} catch {
-					// If we can't record the attribution, don't bid — consistency first.
-					continue;
-				}
-			}
+						settlementPenaltyCap: perProposalCL(
+							candidate.sellAmount,
+							sellTokenPrice,
+							collateralRatioBps,
+							minCollateral,
+						),
+					},
+				})),
+			});
+		}
+		selectedOrderUids.clear();
 
-			solutions.push(solution);
-			selectedCandidateIds.push(bestCandidate.id);
+		// Quote requests answer with the best route and write nothing. Real
+		// auctions commit every bid, collateral permitting, in one transaction.
+		let admitted: (store.BidOption | null)[];
+		if (auctionId === null) {
+			admitted = bidOrders.map(({ options }) => options[0]?.bid ?? null);
+		} else {
+			try {
+				admitted = await store.insertCollateralizedBids(
+					config.db,
+					bidOrders.map(({ options }) => options.map(({ bid }) => bid)),
+					minCollateral,
+					collateralRatioBps,
+					(subSolver, revision) => config.validator.cachedBalance?.(subSolver, revision) ?? null,
+				);
+			} catch (err) {
+				log?.warn({ err, auctionId }, "failed to commit collateralized bids");
+				admitted = bidOrders.map(() => null);
+			}
+		}
+		bidOrders.forEach(({ order, options }, index) => {
+			const bid = admitted[index];
+			const chosen = bid && options.find((option) => option.bid === bid);
+			if (!chosen) return;
+			const { candidate } = chosen.bid;
+			solutions.push(chosen.solution);
+			selectedCandidateIds.push(candidate.id);
 			selectedOrderUids.add(order.uid.toLowerCase());
 			log?.info(
 				{
-					proposalId: bestCandidate.id,
+					proposalId: candidate.id,
 					orderUid: order.uid,
-					sellToken: order.sellToken,
-					buyToken: order.buyToken,
-					quoteBuyAmount: bestCandidate.quoteBuyAmount.toString(),
+					subSolver: candidate.subSolver,
+					sellToken: candidate.sellToken,
+					buyToken: candidate.buyToken,
+					quoteBuyAmount: candidate.quoteBuyAmount.toString(),
+					gasLimit: candidate.gasLimit.toString(),
 				},
 				"solution included",
 			);
-		}
+		});
 
 		// Flush snapshot candidates for real auctions:
 		// - Selected candidates: remove from store (now in proposals table as submitted)
@@ -357,6 +385,7 @@ export function createSolveRoute(config: SolveConfig) {
 								sellAmount: candidate.sellAmount,
 								minBuyAmount: candidate.minBuyAmount,
 								quoteBuyAmount: candidate.quoteBuyAmount,
+								gasLimit: candidate.gasLimit,
 								interactions: candidate.interactions,
 								interactionsHash: candidate.interactionsHash,
 								validUntil: candidate.validUntil,
@@ -365,6 +394,7 @@ export function createSolveRoute(config: SolveConfig) {
 								status: "rejected",
 								rejectionReason: reason,
 								gasUsed: candidate.gasUsed,
+								estimatedGas: candidate.estimatedGas,
 								trampoline: candidate.trampoline,
 								settlementTxHash: null,
 								penaltyTxHash: null,
@@ -420,6 +450,7 @@ function buildSolution(
 			sellAmount: candidate.sellAmount,
 			minBuyAmount: candidate.minBuyAmount,
 			quoteBuyAmount: candidate.quoteBuyAmount,
+			gasLimit: candidate.gasLimit,
 			validUntil: candidate.validUntil,
 			nonce: candidate.nonce,
 		},
@@ -476,6 +507,7 @@ function buildSolution(
 		pre_interactions: order.preInteractions.map(toSolutionInteraction),
 		interactions,
 		post_interactions: order.postInteractions.map(toSolutionInteraction),
+		// Driver quote gas stays simulation-based; bid pricing uses the signed allowance.
 		gas: Number(effectiveGas(gasUsed)),
 	};
 }

@@ -3,12 +3,20 @@
  */
 import { randomBytes } from "node:crypto";
 import type { ContractInteraction } from "@byos/common";
-import { byosDomain, signCancellation, signProposal, signReadAuth } from "@byos/common";
+import {
+	makeProposalDomainResolver,
+	readByosDomain,
+	signCancellation,
+	signProposal,
+	signReadAuth,
+} from "@byos/common";
 import type { Address, Hex, WalletClient } from "viem";
 import { keccak256 } from "viem";
+import { publicClient } from "./clients.js";
 import { CONFIG, CONTRACTS } from "./config.js";
 
-const DOMAIN = byosDomain(CONFIG.chainId, CONTRACTS.trampolineFactory);
+const proposalDomain = makeProposalDomainResolver(publicClient, CONTRACTS.trampolineFactory);
+const apiDomain = () => readByosDomain(publicClient, CONTRACTS.trampolineFactory);
 
 function makeSignFn(client: WalletClient) {
 	return (params: any) => client.signTypedData(params);
@@ -22,6 +30,7 @@ export interface SubmitProposalParams {
 	sellAmount: bigint;
 	minBuyAmount: bigint;
 	quoteBuyAmount: bigint;
+	gasLimit: bigint;
 	interactions: ContractInteraction[];
 	validUntilOffset?: number; // seconds from now, default 240
 	nonce?: bigint; // override the default timestamp-based nonce
@@ -47,19 +56,29 @@ export async function signAndSubmitProposal(
 		sellAmount: params.sellAmount,
 		minBuyAmount: params.minBuyAmount,
 		quoteBuyAmount: params.quoteBuyAmount,
+		gasLimit: params.gasLimit,
 		validUntil,
 		nonce,
 	};
 
-	const signature = await signProposal(signFn, DOMAIN, proposal, params.interactions);
+	const account = params.walletClient.account;
+	if (!account) throw new Error("Proposal wallet must have an account");
+	const signature = await signProposal(
+		signFn,
+		await proposalDomain(account.address),
+		proposal,
+		params.interactions,
+	);
 
 	const body = {
+		subSolverAddress: account.address,
 		orderUid: params.orderUid,
 		sellToken: params.sellToken,
 		buyToken: params.buyToken,
 		sellAmount: params.sellAmount.toString(),
 		minBuyAmount: params.minBuyAmount.toString(),
 		quoteBuyAmount: params.quoteBuyAmount.toString(),
+		gasLimit: params.gasLimit.toString(),
 		interactions: params.interactions.map((i) => ({
 			target: i.target,
 			value: i.value.toString(),
@@ -103,7 +122,7 @@ export async function getProposal(
 	proposalId: number,
 ): Promise<{ status: string; settlementTxHash?: string; [key: string]: unknown }> {
 	const signFn = makeSignFn(walletClient);
-	const sig = await signReadAuth(signFn, DOMAIN);
+	const sig = await signReadAuth(signFn, await apiDomain());
 
 	const resp = await fetch(`${CONFIG.byosPublicUrl}/proposal/${proposalId}`, {
 		headers: { "X-Signature": sig },
@@ -152,7 +171,7 @@ export async function postNotify(
  */
 export async function cancelAllActiveProposals(walletClient: WalletClient): Promise<void> {
 	const signFn = makeSignFn(walletClient);
-	const sig = await signReadAuth(signFn, DOMAIN);
+	const sig = await signReadAuth(signFn, await apiDomain());
 
 	const resp = await fetch(`${CONFIG.byosPublicUrl}/proposals/by-sub-solver`, {
 		headers: { "X-Signature": sig },
@@ -176,7 +195,7 @@ export async function cancelAllActiveProposals(walletClient: WalletClient): Prom
 
 	await Promise.all(
 		active.map(async (p) => {
-			const cancelSig = await signCancellation(signFn, DOMAIN, BigInt(p.id));
+			const cancelSig = await signCancellation(signFn, await apiDomain(), BigInt(p.id));
 			const r = await fetch(`${CONFIG.byosPublicUrl}/proposal/${p.id}`, {
 				method: "DELETE",
 				headers: { "X-Signature": cancelSig },
@@ -222,7 +241,11 @@ export async function waitForProposalStatus(
 /** Cancel only proposals created by this test. */
 export async function cancelProposals(walletClient: WalletClient, ids: number[]): Promise<void> {
 	for (const id of ids) {
-		const signature = await signCancellation(makeSignFn(walletClient), DOMAIN, BigInt(id));
+		const signature = await signCancellation(
+			makeSignFn(walletClient),
+			await apiDomain(),
+			BigInt(id),
+		);
 		const response = await fetch(`${CONFIG.byosPublicUrl}/proposal/${id}`, {
 			method: "DELETE",
 			headers: { "X-Signature": signature },
@@ -306,7 +329,14 @@ export async function submitProposalUntilTrade(
 				if (["settleFailed", "penalized", "simFailed"].includes(proposal.status)) {
 					throw new Error(`Settlement failed: ${lastObservation}`);
 				}
-				if (proposal.status === "rejected" && proposal.rejectionReason !== "AuctionClosed") {
+				// An auction rollover can admit two of our proposals before either is selected.
+				const competingOwnProposal =
+					proposal.rejectionReason === "SubsolverOutbid" && ids.length > 1;
+				if (
+					proposal.status === "rejected" &&
+					proposal.rejectionReason !== "AuctionClosed" &&
+					!competingOwnProposal
+				) {
 					throw new Error(`Proposal rejected: ${lastObservation}`);
 				}
 			}
@@ -402,7 +432,6 @@ export async function submitProposalBurstUntilSettled(
 	const attempts: (BurstProposal & { id: number })[] = [];
 	const wallets = new Map(assignments.map((a) => [a.subSolverIndex, a.params.walletClient]));
 	const complete = new Map<string, BurstProposal & { id: number }>();
-	const inFlight = new Set<string>();
 	const orderUids = new Set(assignments.map((a) => a.params.orderUid));
 	let latestStatuses = new Map<number, { status: string; rejectionReason?: string }>();
 	let previousAuction: number | undefined;
@@ -412,7 +441,7 @@ export async function submitProposalBurstUntilSettled(
 			latestStatuses = statuses;
 			await Promise.all(
 				[...wallets.values()].map(async (wallet) => {
-					const signature = await signReadAuth(makeSignFn(wallet), DOMAIN);
+					const signature = await signReadAuth(makeSignFn(wallet), await apiDomain());
 					const response = await fetch(
 						`${CONFIG.byosPublicUrl}/proposals/by-sub-solver?includeArchived=true`,
 						{ headers: { "X-Signature": signature } },
@@ -424,6 +453,7 @@ export async function submitProposalBurstUntilSettled(
 					for (const proposal of proposals) statuses.set(proposal.id, proposal);
 				}),
 			);
+			const inFlight = new Set<string>();
 			for (const attempt of attempts) {
 				const status = statuses.get(attempt.id);
 				if (status?.status === "executing") inFlight.add(attempt.params.orderUid);
@@ -467,7 +497,9 @@ export async function submitProposalBurstUntilSettled(
 								error.description === "AuctionClosed"
 							)
 								return null;
-							throw new Error(`Burst proposal failed: ${JSON.stringify(error)}`);
+							throw new Error(
+								`Auction ${auction.id}, order ${assignment.params.orderUid}, sub-solver ${assignment.subSolverIndex}: ${JSON.stringify(error)}`,
+							);
 						}
 						return { ...assignment, id: result.id };
 					}),

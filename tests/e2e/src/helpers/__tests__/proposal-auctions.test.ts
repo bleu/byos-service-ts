@@ -6,21 +6,28 @@ import {
 	submitProposalUntilTrade,
 } from "../byos.js";
 
+vi.hoisted(() => {
+	vi.stubEnv("ESCROW_ADDRESS", `0x${"11".repeat(20)}`);
+	vi.stubEnv("TRAMPOLINE_FACTORY", `0x${"22".repeat(20)}`);
+});
+
 vi.mock("@byos/common", () => ({
-	byosDomain: vi.fn(),
+	readByosDomain: vi.fn(),
+	makeProposalDomainResolver: vi.fn(() => vi.fn()),
 	signProposal: vi.fn().mockResolvedValue("0x1234"),
 	signReadAuth: vi.fn().mockResolvedValue("0x1234"),
 	signCancellation: vi.fn().mockResolvedValue("0x1234"),
 }));
 
 const params = {
-	walletClient: {} as WalletClient,
+	walletClient: { account: { address: `0x${"44".repeat(20)}` } } as WalletClient,
 	orderUid: `0x${"11".repeat(56)}`,
 	sellToken: `0x${"22".repeat(20)}` as Address,
 	buyToken: `0x${"33".repeat(20)}` as Address,
 	sellAmount: 100n,
 	minBuyAmount: 90n,
 	quoteBuyAmount: 100n,
+	gasLimit: 1_000_000n,
 	interactions: [],
 };
 
@@ -183,4 +190,34 @@ describe("inline rejection and burst admission", () => {
 		expect(await result).toHaveLength(1000);
 		expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(0);
 	});
+});
+
+it("follows the selected proposal after its sibling is outbid during rollover", async () => {
+	vi.useFakeTimers();
+	let tick = 0;
+	let submitted = 0;
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async (input: string, init?: RequestInit) => {
+			if (input.includes("/trades?")) return Response.json(++tick >= 4 ? [{}] : []);
+			if (input.endsWith("/auction"))
+				return Response.json({ id: tick, orders: [{ uid: params.orderUid }] });
+			if (init?.method === "POST") return Response.json({ id: ++submitted });
+			if (init?.method === "DELETE") return new Response(null, { status: 204 });
+			if (input.endsWith("/proposal/1"))
+				return Response.json(
+					tick < 3
+						? { status: "active" }
+						: {
+								status: "rejected",
+								rejectionReason: "SubsolverOutbid",
+							},
+				);
+			return Response.json({ status: tick < 4 ? "executing" : "settled" });
+		}),
+	);
+	const result = expect(submitProposalUntilTrade(params, 10_000)).resolves.toEqual({ id: 2 });
+	await vi.runAllTimersAsync();
+	await result;
+	expect(submitted).toBe(2);
 });

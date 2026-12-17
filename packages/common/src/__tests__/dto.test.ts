@@ -14,6 +14,24 @@ import {
 } from "../dto.js";
 
 describe("bounded wire primitives", () => {
+	it("requires a positive uint256 gas commitment without throwing on malformed input", () => {
+		const schema = createProposalRequestSchema.shape.gasLimit;
+		for (const value of [
+			undefined,
+			null,
+			"",
+			"0",
+			"-1",
+			"0x100",
+			"oops",
+			"1".repeat(100_000),
+			(2n ** 256n).toString(),
+		]) {
+			expect(schema.safeParse(value).success).toBe(false);
+		}
+		expect(schema.parse("1")).toBe("1");
+		expect(schema.parse((2n ** 256n - 1n).toString())).toBe((2n ** 256n - 1n).toString());
+	});
 	it("rejects long decimal strings without attempting an unbounded conversion", () => {
 		expect(u256String.safeParse("1".repeat(100_000)).success).toBe(false);
 		expect(u256String.safeParse((2n ** 256n - 1n).toString()).success).toBe(true);
@@ -41,6 +59,7 @@ describe("DTO schemas", () => {
 				sellAmount: "1000000000000000000",
 				minBuyAmount: "5000000",
 				quoteBuyAmount: "5000000",
+				gasLimit: "1000000",
 				interactions: [
 					{
 						target: "0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D",
@@ -51,6 +70,7 @@ describe("DTO schemas", () => {
 				validUntil: "1750000000",
 				nonce: "0",
 				signature: `0x${"ab".repeat(65)}`,
+				subSolverAddress: "0x1111111111111111111111111111111111111111",
 			});
 			expect(result.success).toBe(true);
 		});
@@ -68,6 +88,7 @@ describe("DTO schemas", () => {
 				sellAmount: "1000",
 				minBuyAmount: "500",
 				quoteBuyAmount: "500",
+				gasLimit: "1000000",
 				interactions: [
 					{
 						target: "not-an-address",
@@ -78,6 +99,7 @@ describe("DTO schemas", () => {
 				validUntil: "1750000000",
 				nonce: "0",
 				signature: `0x${"ab".repeat(65)}`,
+				subSolverAddress: "0x1111111111111111111111111111111111111111",
 			});
 			expect(result.success).toBe(false);
 		});
@@ -136,6 +158,7 @@ describe("DTO schemas", () => {
 				sellAmount: "1000000",
 				minBuyAmount: "990000",
 				quoteBuyAmount: "990000",
+				gasLimit: "1000000",
 				validUntil: "1750000000",
 				status: "candidate",
 				rejectionReason: undefined,
@@ -152,6 +175,7 @@ describe("DTO schemas", () => {
 				sellAmount: "1000000",
 				minBuyAmount: "990000",
 				quoteBuyAmount: "990000",
+				gasLimit: "1000000",
 				validUntil: "1750000000",
 				status: "submitted",
 			});
@@ -194,6 +218,7 @@ describe("wire grammar", () => {
 		sellAmount: "1000000000000000000",
 		minBuyAmount: "5000000",
 		quoteBuyAmount: "5000000",
+		gasLimit: "1000000",
 		interactions: [
 			{
 				target: "0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D",
@@ -204,6 +229,7 @@ describe("wire grammar", () => {
 		validUntil: "1750000000",
 		nonce: "0",
 		signature: `0x${"ab".repeat(65)}`,
+		subSolverAddress: "0x1111111111111111111111111111111111111111",
 	};
 
 	function accepts(overrides: Record<string, unknown>): boolean {
@@ -213,6 +239,12 @@ describe("wire grammar", () => {
 	function withCallData(callData: string) {
 		return { interactions: [{ ...valid.interactions[0], callData }] };
 	}
+
+	it("requires a declared sub-solver to select the instance signing domain", () => {
+		expect(accepts({})).toBe(true);
+		expect(accepts({ subSolverAddress: undefined })).toBe(false);
+		expect(accepts({ subSolverAddress: "0x1234" })).toBe(false);
+	});
 
 	it("hex accepts a bare prefix as empty", () => {
 		// An interaction with no calldata is a plain value transfer.
@@ -281,6 +313,7 @@ describe("simulation rejection response compatibility", () => {
 		sellAmount: "100",
 		minBuyAmount: "99",
 		quoteBuyAmount: "99",
+		gasLimit: "1000000",
 		validUntil: "1750000000",
 	};
 	it.each(["ERC20: insufficient allowance", "0xdeadbeef", `${"😀".repeat(200)}...`])(

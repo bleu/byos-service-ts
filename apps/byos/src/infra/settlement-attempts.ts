@@ -4,14 +4,17 @@ import { type Address, type Hex, keccak256 } from "viem";
 import type { Db } from "../db/index.js";
 import {
 	debitOperations,
+	penaltyEntries,
 	proposals,
 	proposalsLog,
 	settlementAttemptMembers,
 	settlementAttempts,
 	settlementNotifications,
 } from "../db/schema.js";
+import type { AuditEvent } from "../domain/audit.js";
 import { nonSettlementDebit } from "../domain/penalty.js";
 import type { Notification } from "./api/types.js";
+import { completeDebitOperation } from "./storage.js";
 
 export const RETRY_RECONCILIATION_REASON = "Debit operation exhausted retries or requires review";
 
@@ -182,7 +185,25 @@ export async function recordSettlementNotification(
 					),
 				)
 				.for("update");
-			if (operation?.rawTransaction || attempt.penaltyTxHash) {
+
+			let collection = operation;
+			if (operation) {
+				const [entry] = await tx
+					.select()
+					.from(penaltyEntries)
+					.where(eq(penaltyEntries.sourceOperationId, operation.id));
+				if (entry?.collectionOperationId && entry.collectionOperationId !== operation.id) {
+					[collection] = await tx
+						.select()
+						.from(debitOperations)
+						.where(eq(debitOperations.id, entry.collectionOperationId));
+				}
+			}
+			if (
+				collection?.rawTransaction ||
+				collection?.operatorNonce != null ||
+				attempt.penaltyTxHash
+			) {
 				status = "needs_reconciliation";
 				reconciliationReason =
 					"Settlement outcome conflicts with a signed or landed abandonment debit";
@@ -191,12 +212,26 @@ export async function recordSettlementNotification(
 				await tx
 					.update(debitOperations)
 					.set({
-						status: operation.rawTransaction ? "needs_reconciliation" : "cancelled",
+						status:
+							collection?.rawTransaction || collection?.operatorNonce != null
+								? "needs_reconciliation"
+								: "cancelled",
 						lastError: "Settlement outcome superseded abandonment",
 						leaseOwner: null,
 						leaseExpiresAt: null,
 					})
 					.where(eq(debitOperations.id, operation.id));
+			if (
+				(collection?.rawTransaction || collection?.operatorNonce != null) &&
+				collection.id !== operation?.id
+			)
+				await tx
+					.update(debitOperations)
+					.set({
+						status: "needs_reconciliation",
+						lastError: "Settlement outcome conflicts with signed penalty batch",
+					})
+					.where(eq(debitOperations.id, collection.id));
 		} else if (
 			status === "awaiting_evidence" &&
 			startedAt &&
@@ -256,6 +291,7 @@ export async function executeNonSettlementPenalty<T extends { operationId: numbe
 	db: Db,
 	id: number,
 	debit: () => Promise<{ hash: Hex; value: T } | null>,
+	audit?: (value: T) => AuditEvent,
 ): Promise<T | null> {
 	return db.transaction(async (tx) => {
 		const [attempt] = await tx
@@ -313,17 +349,15 @@ export async function executeNonSettlementPenalty<T extends { operationId: numbe
 					members.map((member) => member.proposalId),
 				),
 			);
-		const completed = await tx
-			.update(debitOperations)
-			.set({ status: "completed", leaseOwner: null, leaseExpiresAt: null, nextRetryAt: null })
-			.where(
-				and(
-					eq(debitOperations.id, landed.value.operationId),
-					eq(debitOperations.leaseOwner, landed.value.owner),
-				),
-			)
-			.returning({ id: debitOperations.id });
-		if (!completed.length) throw new Error("Debit operation lease changed before finalization");
+		if (
+			!(await completeDebitOperation(
+				tx,
+				landed.value.operationId,
+				landed.value.owner,
+				audit?.(landed.value),
+			))
+		)
+			throw new Error("Debit operation lease changed before finalization");
 		return landed.value;
 	});
 }

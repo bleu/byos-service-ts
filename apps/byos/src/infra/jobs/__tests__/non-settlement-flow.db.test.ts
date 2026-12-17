@@ -48,6 +48,7 @@ async function bid(): Promise<number> {
 		sellAmount: 100n,
 		minBuyAmount: 90n,
 		quoteBuyAmount: 90n,
+		gasLimit: 1_000_000n,
 		sellToken: subSolver,
 		buyToken: subSolver,
 		interactions: [],
@@ -56,6 +57,7 @@ async function bid(): Promise<number> {
 		nonce: BigInt(id),
 		signature: "0xab",
 		gasUsed: 100n,
+		estimatedGas: 100n,
 		trampoline: subSolver,
 		simulationBuyAmount: null,
 		sellTokenRefPrice: "1000000000000000000",
@@ -91,12 +93,16 @@ function worker() {
 	const sign = vi.fn(async () => ({ rawTransaction: "0xab" as Hex, hash }));
 	let broadcast = false;
 	const operator: DebitEscrow = {
+		effectiveBalance: async () => 999999n,
 		signDebit: sign,
 		broadcastSignedDebit: vi.fn(async () => {
 			broadcast = true;
 			return hash;
 		}),
-		debitOutcome: async () => (broadcast ? "succeeded" : null),
+		debitOutcome: async () =>
+			broadcast
+				? { status: "succeeded", collectedAmount: cancellationAmount, shortfall: 0n }
+				: null,
 		settlementCost: async () => 0n,
 		readExecutedDelta: async () => 0n,
 	};
@@ -265,7 +271,11 @@ describe("durable non-settlement execution", () => {
 		await runNonSettlementDebits(w.config, new Map());
 		expect(w.sign).toHaveBeenCalledTimes(1);
 		const successor = worker();
-		successor.config.operator.debitOutcome = async () => "succeeded";
+		successor.config.operator.debitOutcome = async () => ({
+			status: "succeeded",
+			collectedAmount: cancellationAmount,
+			shortfall: 0n,
+		});
 		await runNonSettlementDebits(successor.config, new Map());
 		expect(successor.sign).not.toHaveBeenCalled();
 		const attempt = await attemptFor(id);
@@ -336,11 +346,19 @@ describe("durable non-settlement execution", () => {
 			.set({ settlementPenaltyCap: "999999999", auctionGasPrice: "999999999" })
 			.where(eq(proposals.id, id));
 		await notify(id, "cancelled");
-		expect((await debit()).sign).toHaveBeenCalledExactlyOnceWith(
+		const collector = worker();
+		collector.config.minCollateral = 100_000n;
+		await runNonSettlementDebits(collector.config, new Map());
+		expect(collector.sign).toHaveBeenCalledExactlyOnceWith(
 			subSolver,
 			cancellationAmount,
 			expect.any(String),
 		);
+		expect(await attemptFor(id)).toMatchObject({
+			auctionGasPrice: "1",
+			penaltyCap: cap.toString(),
+			amount: cancellationAmount.toString(),
+		});
 	});
 });
 
@@ -370,7 +388,11 @@ describe("non-settlement finalization and legacy protection", () => {
 			.set({ leaseExpiresAt: sql`now() - interval '1 second'` })
 			.where(eq(debitOperations.sourceId, `attempt:${(await attemptFor(id)).id}`));
 		const second = worker();
-		second.config.operator.debitOutcome = async () => "succeeded";
+		second.config.operator.debitOutcome = async () => ({
+			status: "succeeded",
+			collectedAmount: cancellationAmount,
+			shortfall: 0n,
+		});
 		await runNonSettlementDebits(second.config, new Map());
 		expect(second.sign).not.toHaveBeenCalled();
 		expect((await attemptFor(id)).status).toBe("debited");
@@ -481,6 +503,37 @@ it("charges the revert instead when the abandonment debit was never signed", asy
 	await runNonSettlementDebits(w.config, new Map());
 	await runRevertDebits(w.config, new Map());
 	expect(w.sign).toHaveBeenCalledExactlyOnceWith(subSolver, cap, hash);
+});
+
+it("retries the audit for a pre-cutover signed non-settlement debit", async () => {
+	const id = await bid();
+	await notify(id, "settlementStarted");
+	await notify(id, "cancelled");
+	const attempt = await attemptFor(id);
+	const operation = await store.createDebitOperation(ctx.db, {
+		sourceKind: "non-settlement",
+		sourceId: `attempt:${attempt.id}`,
+		subSolver,
+		amount: cancellationAmount,
+		reason: hash,
+	});
+	await store.claimDebitOperation(ctx.db, operation.id, "old-worker", 60);
+	await store.persistSignedDebit(ctx.db, operation.id, "old-worker", "0xab", hash);
+	await store.recordDebitFailure(ctx.db, operation.id, "old-worker", "restart");
+	const w = worker();
+	const enqueue = vi
+		.fn()
+		.mockRejectedValueOnce(new Error("Redis unavailable"))
+		.mockResolvedValue(undefined);
+	await runNonSettlementDebits({ ...w.config, enqueueFinancialAudit: enqueue }, new Map());
+	await runNonSettlementDebits(
+		{ ...w.config, workerId: "new-worker", enqueueFinancialAudit: enqueue },
+		new Map(),
+	);
+	expect(w.sign).not.toHaveBeenCalled();
+	expect(w.config.operator.broadcastSignedDebit).toHaveBeenCalledExactlyOnceWith("0xab");
+	expect(enqueue).toHaveBeenCalledTimes(2);
+	expect(enqueue.mock.calls[0]?.[0].idempotencyKey).toBe(enqueue.mock.calls[1]?.[0].idempotencyKey);
 });
 
 it("preserves a landed debit hash if the live proposal is transitioned afterwards", async () => {
@@ -652,3 +705,93 @@ it.each([false, true])(
 		expect(await ctx.db.select().from(settlementNotifications)).toHaveLength(1);
 	},
 );
+
+it.each([false, true])(
+	"handles late success in a mixed revert and abandonment batch (signed: %s)",
+	async (signed) => {
+		const reverted = await bid();
+		const abandoned = await bid();
+		await notify(reverted, "revert");
+		await notify(abandoned, "settlementStarted");
+		await notify(abandoned, "cancelled");
+		const w = worker();
+		w.config.operator.effectiveBalance = async () => 1_000_000_000n;
+		await runRevertDebits(w.config, new Map());
+		await runNonSettlementDebits(w.config, new Map());
+		expect(w.sign).not.toHaveBeenCalled();
+
+		w.config.minCollateral = 25_000n;
+		w.config.operator.debitOutcome = async () => null;
+		if (!signed) w.sign.mockRejectedValueOnce(new Error("signer unavailable"));
+		await runNonSettlementDebits(w.config, new Map());
+		expect(w.sign).toHaveBeenCalledExactlyOnceWith(
+			subSolver,
+			cap + cancellationAmount,
+			expect.any(String),
+		);
+		expect(
+			await ctx.db
+				.select()
+				.from(debitOperations)
+				.where(eq(debitOperations.sourceKind, "penalty-batch")),
+		).toMatchObject([{ rawTransaction: signed ? "0xab" : null }]);
+		if (!signed) w.sign.mockClear();
+		await notify(abandoned, "success");
+		if (!signed) {
+			const broadcast = w.config.operator.broadcastSignedDebit;
+			let landed = false;
+			w.config.operator.broadcastSignedDebit = async (raw) => {
+				const result = await broadcast(raw);
+				landed = true;
+				return result;
+			};
+			w.config.operator.debitOutcome = async () =>
+				landed ? { status: "succeeded", collectedAmount: cap, shortfall: 0n } : null;
+		}
+		await runRevertDebits(w.config, new Map());
+		if (signed) {
+			expect(w.sign).toHaveBeenCalledTimes(1);
+			expect(w.config.operator.broadcastSignedDebit).toHaveBeenCalledTimes(1);
+			expect((await attemptFor(abandoned)).status).toBe("needs_reconciliation");
+			expect(
+				await ctx.db
+					.select()
+					.from(debitOperations)
+					.where(eq(debitOperations.sourceKind, "penalty-batch")),
+			).toMatchObject([{ status: "needs_reconciliation", rawTransaction: "0xab" }]);
+		} else {
+			expect(w.sign).not.toHaveBeenCalled();
+			await runRevertDebits(w.config, new Map());
+			expect(w.sign).toHaveBeenCalledExactlyOnceWith(subSolver, cap, hash);
+			expect((await attemptFor(abandoned)).status).toBe("cancelled");
+			expect((await store.getIncludingLog(ctx.db, abandoned))?.penaltyTxHash).toBeNull();
+		}
+	},
+);
+
+it("quarantines a signed aggregate when one abandonment later succeeds", async () => {
+	const first = await bid();
+	const second = await bid();
+	for (const id of [first, second]) {
+		await notify(id, "settlementStarted");
+		await notify(id, "cancelled");
+	}
+	const w = worker();
+	w.config.operator.effectiveBalance = async () => 1_000_000_000n;
+	await runNonSettlementDebits(w.config, new Map());
+	expect(w.sign).not.toHaveBeenCalled();
+	w.config.minCollateral = 100_000n;
+	w.config.operator.debitOutcome = async () => null;
+	await runNonSettlementDebits(w.config, new Map());
+	expect(w.sign).toHaveBeenCalledTimes(1);
+	await notify(first, "success");
+	expect((await attemptFor(first)).status).toBe("needs_reconciliation");
+	await runNonSettlementDebits(w.config, new Map());
+	expect(w.sign).toHaveBeenCalledTimes(1);
+	const batches = await ctx.db
+		.select()
+		.from(debitOperations)
+		.where(eq(debitOperations.sourceKind, "penalty-batch"));
+	expect(batches).toHaveLength(1);
+	expect(batches[0]?.status).toBe("needs_reconciliation");
+});

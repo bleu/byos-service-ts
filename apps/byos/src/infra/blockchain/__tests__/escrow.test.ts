@@ -16,6 +16,7 @@ function submittedProposal(overrides: Partial<Proposal> = {}): Proposal {
 		sellAmount: 1_000_000n,
 		minBuyAmount: 990_000n,
 		quoteBuyAmount: 990_000n,
+		gasLimit: 1_000_000n,
 		sellToken: "0xB1F1ee126e9c96231Cc3d3fAD7C08b4cf873b1f1",
 		buyToken: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
 		interactions: [],
@@ -26,6 +27,7 @@ function submittedProposal(overrides: Partial<Proposal> = {}): Proposal {
 		status: "submitted",
 		rejectionReason: null,
 		gasUsed: null,
+		estimatedGas: null,
 		trampoline: null,
 		settlementTxHash: null,
 		penaltyTxHash: null,
@@ -164,4 +166,25 @@ describe("shared authoritative balance snapshot", () => {
 		expect((await validator.validate(submittedProposal()))?.kind).toBe("accept");
 		expect(calls).toBe(2);
 	});
+});
+
+it("does not expose a prefetched balance under a revision recorded during RPC", async () => {
+	let revision = "0";
+	const address = submittedProposal().subSolver;
+	const client = {
+		multicall: async () => {
+			revision = "1";
+			return [{ status: "success", result: MIN_COLLATERAL }];
+		},
+	} as unknown as PublicClient;
+	const validator = new EscrowValidator(
+		client,
+		address,
+		MIN_COLLATERAL,
+		undefined,
+		async () => revision,
+	);
+	await validator.prefetchBalances([address]);
+	expect(validator.cachedBalance(address, "0")).toBe(MIN_COLLATERAL);
+	expect(validator.cachedBalance(address, "1")).toBeNull();
 });

@@ -6,6 +6,9 @@ services:
     environment:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: byos
+    # Financial e2e tests read debit and incident bookkeeping directly.
+    ports:
+      - "127.0.0.1:15432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 2s
@@ -36,13 +39,25 @@ services:
       SETTLEMENT_ADDRESS: "0x9008D19f58AAbD9eD0D60971565AA8510560ab41"
       MIN_COLLATERAL: "10000000000000000"
       DEFAULT_GAS_PRICE: "10000000000"
+      # The e2e driver sends no bearer token, so skip the production-only
+      # startup check that requires one.
+      NODE_ENV: development
       SOLVE_BEARER_TOKEN: ""
+      # Anvil account #3: the BYOS solver, granted SUBMITTER_ROLE at bake time.
+      SUBMITTER_ADDRESS: "0x90F79bf6EB2c4f870365E785982E1f101E93b906"
       PUBLIC_ADDR_PORT: "9585"
       INTERNAL_ADDR_PORT: "9586"
       LOG_LEVEL: debug
       JSON_LOGS: "true"
       VALIDATION_INTERVAL_SECS: "4"
-      MAX_PROPOSAL_SLIPPAGE_BPS: "600"
+      # A new sub-solver is rate limited at the minimum until its balance is
+      # cached; refresh quickly so bursts right after startup are not throttled.
+      BALANCE_REFRESH_INTERVAL_SECS: "2"
+      # The shortfall test briefly zeroes a sub-solver's effective balance, which
+      # files it as underfunded. Forget that quickly so the test can be rerun.
+      BALANCE_NEGATIVE_TTL_SECS: "5"
+      # Collect penalties within seconds so financial tests can observe debits.
+      PENALTY_INTERVAL_SECS: "2"
     ports:
       - "19585:9585"
       - "19586:9586"
@@ -74,6 +89,28 @@ services:
       - "3000:3000"
     depends_on:
       byos-db:
+        condition: service_healthy
+
+  # The chain starts in mixed mining (instant transactions plus a block every
+  # 2s). Tests that pause mining can only restore instant mining over RPC, so
+  # this mines the 2s blocks whenever automine is on. In mixed mode automine
+  # reads as off, and while a test pauses mining it is off, so this stays idle.
+  block-ticker:
+    image: ghcr.io/foundry-rs/foundry:nightly-1c57854462289b2e71ee7654cd6666217ed86ffd
+    entrypoint: /bin/sh
+    environment:
+      FOUNDRY_DISABLE_NIGHTLY_WARNING: "1"
+    command:
+      - -c
+      - |
+        while true; do
+          if [ "$$(cast rpc anvil_getAutomine --rpc-url http://chain:8545 2>/dev/null)" = "true" ]; then
+            cast rpc evm_mine --rpc-url http://chain:8545 > /dev/null 2>&1
+          fi
+          sleep 2
+        done
+    depends_on:
+      chain:
         condition: service_healthy
 
   # --- Overrides for existing offline-mode services ---

@@ -20,6 +20,7 @@ import { createEscrowBalanceReader, EscrowValidator } from "./infra/blockchain/e
 import { resolveFlashLoanRouter } from "./infra/blockchain/flash-loan-router.js";
 import { EscrowOperator } from "./infra/blockchain/operator.js";
 import { ProposalValidator, SimulationValidator } from "./infra/blockchain/validator.js";
+import { collateralEpoch } from "./infra/storage.js";
 
 export type { ProposalValidator };
 
@@ -131,7 +132,7 @@ export async function buildContext(config: Config, logger: Logger): Promise<AppC
 	// it can never reject a proposal the validator accepts.
 	const rateLimits = rateLimitsFromConfig(config, minCollateralWei);
 
-	// TrampolineFactory is needed for EIP-712 domain construction.
+	// TrampolineFactory resolves proposal instances and exposes the API-auth domain.
 	// Required in config, so always present here.
 	const trampolineFactory = config.TRAMPOLINE_FACTORY as Address;
 
@@ -161,6 +162,7 @@ export async function buildContext(config: Config, logger: Logger): Promise<AppC
 		escrowAddress,
 		minCollateralWei,
 		logger.child({ component: "escrow" }),
+		(address) => collateralEpoch(db, address),
 	);
 
 	// Resolve protocol deployment metadata once, outside /solve and validation.

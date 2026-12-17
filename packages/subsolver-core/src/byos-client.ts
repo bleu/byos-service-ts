@@ -1,5 +1,5 @@
 import { isTerminalStatus, signCancellation, signReadAuth } from "@byos/common";
-import type { Hex, TypedDataDomain } from "viem";
+import type { Address, Hex, TypedDataDomain } from "viem";
 import type { SignedProposal } from "./proposal.js";
 
 // biome-ignore lint/suspicious/noExplicitAny: viem's signTypedData is overloaded.
@@ -39,6 +39,7 @@ export class ByosClient {
 		baseUrl: string,
 		private readonly domain: TypedDataDomain,
 		private readonly signFn: SignFn,
+		private readonly subSolverAddress: Address,
 	) {
 		this.baseUrl = baseUrl.replace(/\/+$/, "");
 	}
@@ -54,12 +55,14 @@ export class ByosClient {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({
+				subSolverAddress: this.subSolverAddress,
 				orderUid: proposal.orderUid,
 				sellToken: proposal.sellToken,
 				buyToken: proposal.buyToken,
 				sellAmount: proposal.sellAmount.toString(),
 				minBuyAmount: proposal.minBuyAmount.toString(),
 				quoteBuyAmount: proposal.quoteBuyAmount.toString(),
+				gasLimit: proposal.gasLimit.toString(),
 				interactions: proposal.interactions.map((interaction) => ({
 					target: interaction.target,
 					value: interaction.value.toString(),

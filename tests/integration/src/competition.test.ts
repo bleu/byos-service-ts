@@ -17,8 +17,9 @@ import { type Hex, keccak256 } from "viem";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	createTestApp,
-	DOMAIN,
 	OTHER_SIGN_FN,
+	OTHER_SIGNER_ACCOUNT,
+	proposalDomainFor,
 	readAuthHeader,
 	signAndSubmitProposal,
 	type TestApp,
@@ -86,6 +87,7 @@ async function seedSimulatedProposal(nonce: bigint, orderUid: `0x${string}`): Pr
 		sellAmount: 10n ** 18n,
 		minBuyAmount: 2n * 10n ** 18n,
 		quoteBuyAmount: 2n * 10n ** 18n,
+		gasLimit: 1_000_000n,
 	});
 	const { id } = await response.json();
 	return id;
@@ -99,7 +101,7 @@ async function seedSimulatedProposalOther(nonce: bigint, orderUid: `0x${string}`
 	const sellToken = SELL_TOKEN as Address;
 	const buyToken = BUY_TOKEN as Address;
 	const sellAmount = 10n ** 18n;
-	const minBuyAmount = 2n * 10n ** 18n;
+	const minBuyAmount = 3n * 10n ** 18n;
 	// Higher quoteBuyAmount = better score = wins the competition
 	const quoteBuyAmount = 3n * 10n ** 18n;
 	const now = BigInt(Math.floor(Date.now() / 1000));
@@ -120,18 +122,26 @@ async function seedSimulatedProposalOther(nonce: bigint, orderUid: `0x${string}`
 		sellAmount,
 		minBuyAmount,
 		quoteBuyAmount,
+		gasLimit: 1_000_000n,
 		validUntil,
 		nonce,
 	};
-	const signature = await signProposal(OTHER_SIGN_FN, DOMAIN, proposal, interactions);
+	const signature = await signProposal(
+		OTHER_SIGN_FN,
+		proposalDomainFor(OTHER_SIGNER_ACCOUNT.address),
+		proposal,
+		interactions,
+	);
 
 	const body = {
+		subSolverAddress: OTHER_SIGNER_ACCOUNT.address,
 		orderUid,
 		sellToken,
 		buyToken,
 		sellAmount: sellAmount.toString(),
 		minBuyAmount: minBuyAmount.toString(),
 		quoteBuyAmount: quoteBuyAmount.toString(),
+		gasLimit: "1000000",
 		interactions: interactions.map((i) => ({
 			target: i.target,
 			value: i.value.toString(),

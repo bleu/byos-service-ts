@@ -1,6 +1,6 @@
 import "dotenv/config";
 import type { ContractInteraction } from "@byos/common";
-import { byosDomain, Erc20Abi, signProposal, TrampolineFactoryAbi } from "@byos/common";
+import { Erc20Abi, readByosDomain, signProposal, TrampolineFactoryAbi } from "@byos/common";
 import type { OrderbookOrder, ProposalMetadata } from "@byos/subsolver-core";
 import { ByosClient, OrderbookClient, randomNonce } from "@byos/subsolver-core";
 import pino from "pino";
@@ -120,9 +120,10 @@ async function main() {
 	const netAvailable = (token: string): bigint =>
 		(availableBalance.get(token) ?? 0n) - (reservedBalance.get(token) ?? 0n);
 
-	const domain = byosDomain(config.chainId, config.trampolineFactory);
+	const domain = await readByosDomain(publicClient, trampolineAddress);
+	const apiDomain = await readByosDomain(publicClient, config.trampolineFactory);
 	const orderbook = new OrderbookClient(config.orderbookUrl);
-	const byos = new ByosClient(config.byosUrl, domain, signFn);
+	const byos = new ByosClient(config.byosUrl, apiDomain, signFn, account.address);
 
 	// Keyed by orderUid.toLowerCase()
 	const proposals = new Map<string, CachedProposal>();
@@ -199,6 +200,7 @@ async function main() {
 				sellAmount: order.sellAmount,
 				minBuyAmount: deliveryAmount,
 				quoteBuyAmount: deliveryAmount,
+				gasLimit: 1_000_000n,
 				validUntil,
 				nonce: randomNonce(),
 			};
@@ -220,6 +222,7 @@ async function main() {
 					sellAmount: order.sellAmount,
 					minBuyAmount: proposal.minBuyAmount,
 					quoteBuyAmount: proposal.quoteBuyAmount,
+					gasLimit: proposal.gasLimit,
 					interactions,
 					validUntil,
 					nonce: proposal.nonce,
@@ -241,6 +244,7 @@ async function main() {
 						sellAmount: order.sellAmount.toString(),
 						minBuyAmount: proposal.minBuyAmount.toString(),
 						quoteBuyAmount: proposal.quoteBuyAmount.toString(),
+						gasLimit: proposal.gasLimit.toString(),
 						validUntil: validUntil.toString(),
 						nonce: proposal.nonce.toString(),
 						signature,

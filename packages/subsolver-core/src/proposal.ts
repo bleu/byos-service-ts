@@ -20,6 +20,7 @@ export interface SignedProposal {
 	sellAmount: bigint;
 	minBuyAmount: bigint;
 	quoteBuyAmount: bigint;
+	gasLimit: bigint;
 	interactions: ContractInteraction[];
 	validUntil: bigint;
 	nonce: bigint;
@@ -47,6 +48,7 @@ export async function buildProposalFromRoute(
 		sellAmount: order.sellAmount,
 		minBuyAmount: route.minBuyAmount,
 		quoteBuyAmount: route.quoteBuyAmount,
+		gasLimit: route.gasLimit ?? 5_000_000n,
 		validUntil,
 		nonce,
 	};
@@ -58,6 +60,7 @@ export async function buildProposalFromRoute(
 		sellAmount: order.sellAmount,
 		minBuyAmount: route.minBuyAmount,
 		quoteBuyAmount: route.quoteBuyAmount,
+		gasLimit: route.gasLimit ?? 5_000_000n,
 		interactions: route.interactions,
 		validUntil,
 		nonce,

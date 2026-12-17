@@ -148,7 +148,7 @@ export async function createRouteBidder(config: BidderConfig): Promise<RouteBidd
 			const synthetic = presignedSimulationOrder(order, domainSeparator, settlement);
 			const proposal = await buildProposalFromRoute(
 				order,
-				route,
+				{ ...route, gasLimit: 5_000_000n },
 				validUntil,
 				randomNonce(),
 				config.domain,
@@ -175,6 +175,7 @@ export async function createRouteBidder(config: BidderConfig): Promise<RouteBidd
 			const block = isBnb ? await client.getBlock({ blockTag: "latest" }) : undefined;
 			let call: {
 				status: Hex;
+				gasUsed?: Hex;
 				logs: { address: Hex; topics: [Hex, ...Hex[]]; data: Hex }[];
 				returnData?: Hex;
 				error?: { message?: string; data?: Hex };
@@ -251,6 +252,8 @@ export async function createRouteBidder(config: BidderConfig): Promise<RouteBidd
 				throw new Error(reason);
 			}
 			let delivered: bigint | undefined;
+			let executeGasUsed: bigint | undefined;
+			let matchingEvents = 0;
 			for (const log of call.logs) {
 				if (log.address.toLowerCase() !== trampoline.toLowerCase()) continue;
 				try {
@@ -267,12 +270,23 @@ export async function createRouteBidder(config: BidderConfig): Promise<RouteBidd
 					)
 						continue;
 					delivered = event.args._delta;
+					executeGasUsed = event.args._gasUsed;
+					matchingEvents++;
 				} catch {
 					/* Other events cannot supply delivery. */
 				}
 			}
-			if (delivered === undefined || delivered < route.minBuyAmount)
+			if (
+				matchingEvents !== 1 ||
+				delivered === undefined ||
+				delivered < route.minBuyAmount ||
+				executeGasUsed === undefined ||
+				executeGasUsed <= 0n ||
+				executeGasUsed > proposal.gasLimit
+			)
 				throw new Error("Missing valid Executed delivery");
+			// The event reports the exact pre-refund measurement checked by the contract.
+			// Add 10% execution headroom, rounding up; settlement gas has a different scope.
 			const quote =
 				delivered > route.quoteBuyAmount
 					? route.quoteBuyAmount + (delivered - route.quoteBuyAmount) / 2n
@@ -287,7 +301,12 @@ export async function createRouteBidder(config: BidderConfig): Promise<RouteBidd
 				},
 				"simulated route bid",
 			);
-			return { ...route, minBuyAmount: quote, quoteBuyAmount: quote };
+			return {
+				...route,
+				minBuyAmount: quote,
+				quoteBuyAmount: quote,
+				gasLimit: (executeGasUsed * 11n + 9n) / 10n,
+			};
 		} catch (error) {
 			config.logger.warn({ orderUid: order.uid, err: error }, "route simulation failed");
 			return null;

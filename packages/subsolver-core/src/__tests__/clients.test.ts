@@ -64,7 +64,12 @@ describe("shared API clients", () => {
 			.fn()
 			.mockResolvedValue(new Response(JSON.stringify({ id: 7 }), { status: 202 }));
 		vi.stubGlobal("fetch", fetch);
-		const client = new ByosClient("http://byos/", { chainId: 56 }, vi.fn());
+		const client = new ByosClient(
+			"http://byos/",
+			{ chainId: 56 },
+			vi.fn(),
+			"0x1111111111111111111111111111111111111111",
+		);
 
 		await expect(
 			client.submit({
@@ -74,6 +79,7 @@ describe("shared API clients", () => {
 				sellAmount: 10n,
 				minBuyAmount: 9n,
 				quoteBuyAmount: 11n,
+				gasLimit: 1_000_000n,
 				interactions: [],
 				validUntil: 60n,
 				nonce: 1n,
@@ -85,6 +91,9 @@ describe("shared API clients", () => {
 			minBuyAmount: "9",
 			nonce: "1",
 		});
+		expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body)).subSolverAddress).toBe(
+			"0x1111111111111111111111111111111111111111",
+		);
 	});
 });
 

@@ -1,10 +1,18 @@
 import { Worker } from "bullmq";
+import { eq, isNotNull } from "drizzle-orm";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import { type Address, type Hex, keccak256 } from "viem";
 import type { Db } from "../../db/index.js";
+import { debitOperations } from "../../db/schema.js";
 import type { AuditEvent } from "../../domain/audit.js";
-import { bufferDebit, type DebitEscrow, revertDebit } from "../../domain/penalty.js";
+import { type DebitEscrow, revertDebit } from "../../domain/penalty.js";
+import { recordRevertedDebit, runEscrowIncidents } from "../escrow-incidents.js";
+import {
+	accumulatePenalty,
+	hasAccumulatedPenalty,
+	runPenaltyCollections,
+} from "../penalty-ledger.js";
 import { executeNonSettlementPenalty } from "../settlement-attempts.js";
 import * as store from "../storage.js";
 
@@ -25,6 +33,8 @@ export interface PenaltyWorkerConfig {
 	collateralRatioBps: bigint;
 	minCollateral: bigint;
 	onAuditEvent: (event: AuditEvent) => void;
+	enqueueFinancialAudit?: (event: AuditEvent) => Promise<void>;
+	notifyIncident?: (text: string, id: string) => Promise<void>;
 	logger: Logger;
 	/** Unique process-instance identity used only for expiring database leases. */
 	workerId: string;
@@ -35,6 +45,7 @@ export function createPenaltyWorker(connection: Redis, config: PenaltyWorkerConf
 	return new Worker(
 		"penalty",
 		async () => {
+			await runEscrowIncidents(config);
 			await runRevertDebits(config, attempts);
 			await runNonSettlementDebits(config, attempts);
 			await runBufferDebits(config, attempts);
@@ -49,6 +60,9 @@ export function createPenaltyWorker(connection: Redis, config: PenaltyWorkerConf
 
 const LEASE_SECS = 60;
 interface LandedDebit {
+	requestedAmount: bigint;
+	collectedAmount: bigint;
+	shortfall: bigint;
 	hash: Hex;
 	operationId: number;
 	owner: string;
@@ -98,9 +112,23 @@ async function durableDebit(
 
 	let rawTransaction = claimed.rawTransaction;
 	let transactionHash = claimed.transactionHash;
+	let operatorNonce = claimed.operatorNonce;
 	try {
 		if (!rawTransaction || !transactionHash) {
-			const signed = await operator.signDebit(subSolver, claimed.amount, claimed.reason);
+			const context = await operator.nonceContext?.();
+			const prepared = context
+				? await operator.prepareDebit?.(subSolver, claimed.amount, claimed.reason)
+				: undefined;
+			const nonce = context
+				? await store.reserveOperatorNonce(db, claimed.id, owner, context.key, context.pendingNonce)
+				: undefined;
+			operatorNonce = nonce ?? operatorNonce;
+			const signed =
+				nonce === undefined
+					? await operator.signDebit(subSolver, claimed.amount, claimed.reason)
+					: prepared
+						? await prepared(nonce)
+						: await operator.signDebit(subSolver, claimed.amount, claimed.reason, nonce);
 			if (
 				!(await store.persistSignedDebit(db, claimed.id, owner, signed.rawTransaction, signed.hash))
 			) {
@@ -110,21 +138,52 @@ async function durableDebit(
 			transactionHash = signed.hash;
 		}
 
-		const outcome = await operator.debitOutcome(transactionHash);
-		if (outcome === "succeeded") {
-			return { hash: transactionHash, operationId: claimed.id, owner };
+		const outcome = await operator.debitOutcome(transactionHash, {
+			subSolver: claimed.subSolver,
+			reason: claimed.reason,
+		});
+		if (outcome && outcome !== "reverted") {
+			if (!(await store.recordDebitCollection(db, claimed.id, owner, outcome))) return null;
+			await runEscrowIncidents(config);
+			return {
+				hash: transactionHash,
+				operationId: claimed.id,
+				owner,
+				requestedAmount: claimed.amount,
+				collectedAmount: outcome.collectedAmount,
+				shortfall: outcome.shortfall,
+			};
 		}
-		if (outcome === "reverted") throw new Error(`debit tx ${transactionHash} reverted`);
+		if (outcome === "reverted") {
+			await recordRevertedDebit(config, claimed.id, owner, transactionHash);
+			return null;
+		}
 
 		const broadcastHash = await operator.broadcastSignedDebit(rawTransaction);
 		if (broadcastHash.toLowerCase() !== transactionHash.toLowerCase()) {
 			throw new Error(`broadcast returned unexpected debit hash ${broadcastHash}`);
 		}
-		const broadcastOutcome = await operator.debitOutcome(transactionHash);
-		if (broadcastOutcome === "succeeded") {
-			return { hash: transactionHash, operationId: claimed.id, owner };
+		const broadcastOutcome = await operator.debitOutcome(transactionHash, {
+			subSolver: claimed.subSolver,
+			reason: claimed.reason,
+		});
+		if (broadcastOutcome && broadcastOutcome !== "reverted") {
+			if (!(await store.recordDebitCollection(db, claimed.id, owner, broadcastOutcome)))
+				return null;
+			await runEscrowIncidents(config);
+			return {
+				hash: transactionHash,
+				operationId: claimed.id,
+				owner,
+				requestedAmount: claimed.amount,
+				collectedAmount: broadcastOutcome.collectedAmount,
+				shortfall: broadcastOutcome.shortfall,
+			};
 		}
-		if (broadcastOutcome === "reverted") throw new Error(`debit tx ${transactionHash} reverted`);
+		if (broadcastOutcome === "reverted") {
+			await recordRevertedDebit(config, claimed.id, owner, transactionHash);
+			return null;
+		}
 		throw new Error(`debit tx ${transactionHash} outcome is not yet known`);
 	} catch (e) {
 		await store.recordDebitFailure(
@@ -133,7 +192,12 @@ async function durableDebit(
 			owner,
 			e instanceof Error ? e.message : String(e),
 		);
-		logger.warn({ err: e, operationId: claimed.id }, "durable debit deferred");
+		logger.warn({ err: e, operationId: claimed.id, operatorNonce }, "durable debit deferred");
+		if (operatorNonce !== null && !rawTransaction && claimed.attemptCount + 1 >= MAX_DEBIT_ATTEMPTS)
+			logger.error(
+				{ operationId: claimed.id, operatorNonce },
+				"unsigned debit nonce needs operator recovery",
+			);
 		return null;
 	}
 }
@@ -165,7 +229,7 @@ export async function runRevertDebits(
 	config: PenaltyWorkerConfig,
 	attempts: Map<number, number>,
 ): Promise<void> {
-	const { db, operator, minCollateral, onAuditEvent, logger } = config;
+	const { db, operator, minCollateral, logger } = config;
 
 	// settleFailed live rows are deleted immediately on settlement failure;
 	// the penalty worker reads from proposals_log instead.
@@ -189,6 +253,7 @@ export async function runRevertDebits(
 			continue;
 		}
 
+		if (await hasAccumulatedPenalty(db, "revert", `proposal:${proposal.id}`)) continue;
 		let cost: bigint;
 		try {
 			cost = await operator.settlementCost(proposal.settlementTxHash);
@@ -199,6 +264,20 @@ export async function runRevertDebits(
 
 		const cL = proposal.settlementPenaltyCap ?? minCollateral;
 		const amount = revertDebit(cost, cL);
+		if (
+			await accumulatePenalty(
+				db,
+				{
+					sourceKind: "revert",
+					sourceId: `proposal:${proposal.id}`,
+					subSolver: proposal.subSolver,
+					amount,
+					reason: proposal.settlementTxHash,
+				},
+				proposal.id,
+			)
+		)
+			continue;
 		const landedDebit = await durableDebit(
 			config,
 			"revert",
@@ -215,22 +294,39 @@ export async function runRevertDebits(
 		attempts.delete(proposal.id);
 
 		try {
-			const result = await store.recordPenalty(db, proposal, amount, penaltyTxHash);
+			const result = await db.transaction(async (tx) => {
+				const recorded = await store.recordPenalty(
+					tx,
+					proposal,
+					landedDebit.collectedAmount,
+					penaltyTxHash,
+					{ requestedAmount: landedDebit.requestedAmount, shortfall: landedDebit.shortfall },
+				);
+				if (
+					!(await store.completeDebitOperation(
+						tx,
+						landedDebit.operationId,
+						landedDebit.owner,
+						"auditEvent" in recorded ? recorded.auditEvent : undefined,
+					))
+				)
+					throw new Error("Debit operation lease changed before revert finalization");
+				return recorded;
+			});
 			if ("auditEvent" in result) {
-				await store.completeDebitOperation(db, landedDebit.operationId, landedDebit.owner);
-				onAuditEvent(result.auditEvent);
 				logger.info(
 					{
 						id: proposal.id,
 						subSolver: proposal.subSolver,
 						orderUid: proposal.orderUid,
-						amount: amount.toString(),
+						amount: landedDebit.collectedAmount.toString(),
+						requestedAmount: landedDebit.requestedAmount.toString(),
+						shortfall: landedDebit.shortfall.toString(),
 						tx: penaltyTxHash,
 					},
 					"revert debit landed",
 				);
 			} else {
-				await store.completeDebitOperation(db, landedDebit.operationId, landedDebit.owner);
 				logger.error(
 					{ id: proposal.id, error: result },
 					"debit landed but proposal not marked penalized; may re-charge next tick",
@@ -243,13 +339,15 @@ export async function runRevertDebits(
 			);
 		}
 	}
+	await collectAccumulatedPenalties(config);
+	await drainDebitAudit(config);
 }
 
 export async function runNonSettlementDebits(
 	config: PenaltyWorkerConfig,
 	_attempts: Map<number, number>,
 ): Promise<void> {
-	const { db, onAuditEvent, logger } = config;
+	const { db, logger } = config;
 
 	let pending: Awaited<ReturnType<typeof store.pendingPenalties>>;
 	try {
@@ -261,36 +359,59 @@ export async function runNonSettlementDebits(
 
 	for (const penalty of pending) {
 		try {
-			const landed = await executeNonSettlementPenalty(db, penalty.id, async () => {
-				const value = await durableDebit(
-					config,
-					"non-settlement",
-					`attempt:${penalty.id}`,
-					penalty.subSolver,
-					penalty.amount,
-					nonSettlementReason(penalty.orderUid),
-				);
-				return value ? { hash: value.hash, value } : null;
-			});
-			if (!landed) continue;
-			onAuditEvent({
-				occurredAt: new Date(),
-				kind: {
-					type: "nonSettlementDebited",
-					proposalId: penalty.proposalId,
-					subSolver: penalty.subSolver,
-					orderUid: penalty.orderUid,
-					amount: penalty.amount,
-					penaltyTxHash: landed.hash,
+			if (
+				await accumulatePenalty(
+					db,
+					{
+						sourceKind: "non-settlement",
+						sourceId: `attempt:${penalty.id}`,
+						subSolver: penalty.subSolver,
+						amount: penalty.amount,
+						reason: nonSettlementReason(penalty.orderUid),
+					},
+					penalty.proposalId,
+					penalty.id,
+				)
+			)
+				continue;
+			const landed = await executeNonSettlementPenalty(
+				db,
+				penalty.id,
+				async () => {
+					const value = await durableDebit(
+						config,
+						"non-settlement",
+						`attempt:${penalty.id}`,
+						penalty.subSolver,
+						penalty.amount,
+						nonSettlementReason(penalty.orderUid),
+					);
+					return value ? { hash: value.hash, value } : null;
 				},
-			});
+				(landed) => ({
+					occurredAt: new Date(),
+					kind: {
+						type: "nonSettlementDebited",
+						proposalId: penalty.proposalId,
+						subSolver: penalty.subSolver,
+						orderUid: penalty.orderUid,
+						amount: landed.collectedAmount,
+						requestedAmount: landed.requestedAmount,
+						shortfall: landed.shortfall,
+						penaltyTxHash: landed.hash,
+					},
+				}),
+			);
+			if (!landed) continue;
 			logger.info(
 				{
 					penaltyId: penalty.id,
 					proposalId: penalty.proposalId,
 					subSolver: penalty.subSolver,
 					orderUid: penalty.orderUid,
-					amount: penalty.amount.toString(),
+					amount: landed.collectedAmount.toString(),
+					requestedAmount: landed.requestedAmount.toString(),
+					shortfall: landed.shortfall.toString(),
 					tx: landed.hash,
 				},
 				"non-settlement debit landed",
@@ -302,17 +423,55 @@ export async function runNonSettlementDebits(
 			);
 		}
 	}
+	await collectAccumulatedPenalties(config);
+	await drainDebitAudit(config);
+}
+
+async function finalizeBufferDebit(
+	config: PenaltyWorkerConfig,
+	subSolver: Address,
+	entryIds: number[],
+	landed: LandedDebit,
+): Promise<void> {
+	await config.db.transaction(async (tx) => {
+		await store.finalizeBufferEntries(tx, subSolver, entryIds, landed.hash);
+		if (
+			!(await store.completeDebitOperation(tx, landed.operationId, landed.owner, {
+				occurredAt: new Date(),
+				kind: {
+					type: "bufferDebited",
+					subSolver,
+					amount: landed.collectedAmount,
+					requestedAmount: landed.requestedAmount,
+					shortfall: landed.shortfall,
+					clearTxHash: landed.hash,
+					entryCount: entryIds.length,
+				},
+			}))
+		)
+			throw new Error("Debit operation lease changed before buffer finalization");
+	});
+	config.logger.info(
+		{
+			subSolver,
+			amount: landed.collectedAmount.toString(),
+			requestedAmount: landed.requestedAmount.toString(),
+			shortfall: landed.shortfall.toString(),
+			entryCount: entryIds.length,
+			tx: landed.hash,
+		},
+		"buffer balance slashed",
+	);
 }
 
 /**
- * Processes buffer accounting for settled proposals with aggressive slippage
- * (minBuyAmount < quoteBuyAmount).
+ * Processes buffer accounting for all settled proposals, including equal floor and quote.
  *
  * Step 1: Record a ledger entry per proposal (signed: positive = under-delivery,
  *         negative = over-delivery credit).
  * Step 2: For each subsolver with uncleared entries, check if the outstanding
- *         balance exceeds MIN_COLLATERAL / 5. If so, slash the full balance from escrow and
- *         mark all entries cleared.
+ *         balance exceeds MIN_COLLATERAL / 5. If so, request the full outstanding balance
+ *         and close the batch after collection, with any shortfall absorbed by BYOS.
  *
  * Over-delivery credits offset future shortfalls but are never paid out.
  *
@@ -323,78 +482,32 @@ export async function runBufferDebits(
 	config: PenaltyWorkerConfig,
 	attempts: Map<number, number>,
 ): Promise<void> {
-	const { db, operator, minCollateral, onAuditEvent, logger } = config;
+	const { db, operator, minCollateral, logger } = config;
 
-	// Step 1: Snapshot settled proposals with loose slippage that have
-	// no ledger entry yet.
-	let pending: Awaited<ReturnType<typeof store.snapshotByStatuses>>;
+	let pending: Awaited<ReturnType<typeof store.pendingDeliveryObservations>>;
 	try {
-		pending = await store.snapshotByStatuses(db, ["settled"]);
-	} catch (e) {
-		logger.error({ err: e }, "buffer: failed to snapshot settled proposals");
+		pending = await store.pendingDeliveryObservations(db);
+	} catch (error) {
+		logger.error({ err: error }, "buffer: failed to load delivery observations");
 		return;
 	}
 
-	const bufferPending = pending.filter((p) => p.minBuyAmount < p.quoteBuyAmount);
 	const affectedSubSolvers = new Set<Address>();
-
-	// Step 2: For each proposal without a ledger entry, compute and insert one.
-	for (const proposal of bufferPending) {
+	for (const { proposal, delta } of pending) {
 		if ((attempts.get(proposal.id) ?? 0) >= MAX_DEBIT_ATTEMPTS) continue;
-
-		// Skip proposals that already have a ledger entry
-		try {
-			if (await store.bufferEntryExistsForProposal(db, proposal.id)) continue;
-		} catch (e) {
-			noteDebitFailure(attempts, proposal.id, e, "buffer entry existence check", logger);
-			continue;
-		}
-
 		if (!proposal.settlementTxHash) {
 			logger.error({ id: proposal.id }, "settled without settlement tx; cannot compute buffer");
 			continue;
 		}
-
-		let delta: bigint;
 		try {
-			delta = await operator.readExecutedDelta(proposal.settlementTxHash, proposal);
-		} catch (e) {
-			noteDebitFailure(attempts, proposal.id, e, "readExecutedDelta", logger);
-			continue;
-		}
-
-		const refPriceStr = proposal.buyTokenRefPrice;
-
-		if (!refPriceStr || refPriceStr === "0") {
-			logger.warn({ id: proposal.id }, "no buy-token ref price for buffer; skipping");
+			const amount =
+				delta === null
+					? await operator.readExecutedDelta(proposal.settlementTxHash, proposal)
+					: BigInt(delta);
+			await store.recordDeliveryObservation(db, proposal, amount);
 			attempts.delete(proposal.id);
-			continue;
-		}
-
-		const gap = proposal.quoteBuyAmount - delta;
-		const refPrice = BigInt(refPriceStr);
-		const nativeAmount = bufferDebit(gap < 0n ? -gap : gap, refPrice);
-		// Preserve sign: positive = under-delivery debit, negative = over-delivery credit
-		const signedNativeAmount = gap < 0n ? -nativeAmount : nativeAmount;
-
-		try {
-			await store.insertBufferEntry(db, {
-				subSolver: proposal.subSolver,
-				proposalId: proposal.id,
-				orderUid: proposal.orderUid,
-				buyToken: proposal.buyToken,
-				delta: delta.toString(),
-				gap: gap.toString(),
-				nativeTokenAmount: signedNativeAmount.toString(),
-			});
-			affectedSubSolvers.add(proposal.subSolver);
-			attempts.delete(proposal.id);
-			logger.info(
-				{ id: proposal.id, gap: gap.toString(), nativeTokenAmount: signedNativeAmount.toString() },
-				"buffer entry recorded",
-			);
-		} catch (e) {
-			noteDebitFailure(attempts, proposal.id, e, "buffer entry insert", logger);
+		} catch (error) {
+			noteDebitFailure(attempts, proposal.id, error, "delivery observation", logger);
 		}
 	}
 
@@ -438,48 +551,17 @@ export async function runBufferDebits(
 			operation.reason,
 		);
 		if (landedDebit) {
-			await store.finalizeBufferEntries(db, batch.subSolver, batch.entryIds, landedDebit.hash);
-			await store.completeDebitOperation(db, landedDebit.operationId, landedDebit.owner);
+			await finalizeBufferDebit(config, batch.subSolver, batch.entryIds, landedDebit);
 		}
 	}
 
 	for (const subSolver of affectedSubSolvers) {
-		let balance: bigint;
-		try {
-			balance = await store.outstandingBufferBalance(db, subSolver);
-		} catch (e) {
-			logger.error({ err: e, subSolver }, "buffer: failed to read outstanding balance");
-			continue;
-		}
-
-		// Buffer slash threshold: a fixed fraction of MIN_COLLATERAL.
-		// Deliberately simpler than per-proposal scaling — the buffer accumulates
-		// across many orders and a per-order sum would require joining all entries.
-		if (balance <= minCollateral / 5n) continue;
-
-		const entries = await store.unclearedBufferEntries(db, subSolver);
-		const entryIds = entries.map((entry) => entry.id);
-		const sourceId = `subsolver:${subSolver.toLowerCase()}:entries:${entryIds.join(",")}`;
-		const reason = keccak256(`0x${subSolver.slice(2)}${"00".repeat(12)}` as Hex);
-
-		// Create the event before marking its entries. A crash at any later
-		// point is recoverable through openDebitOperations above.
-		await store.createDebitOperation(db, {
-			sourceKind: "buffer",
-			sourceId,
-			subSolver,
-			amount: balance,
-			reason,
-		});
-
-		// (a) Mark this precise batch in-flight before the chain call.
-		let entryCount: number;
-		try {
-			entryCount = await store.markBufferEntriesInFlight(db, subSolver, entryIds);
-		} catch (e) {
-			logger.error({ err: e, subSolver }, "buffer: failed to mark entries in-flight");
-			continue;
-		}
+		const operation = await store.reserveBufferBatch(db, subSolver, minCollateral / 5n);
+		if (!operation) continue;
+		const batch = bufferBatchFromSourceId(operation.sourceId);
+		if (!batch) throw new Error("Invalid reserved buffer batch");
+		const { entryIds } = batch;
+		const { sourceId, reason, amount: balance } = operation;
 
 		// (b) Sign/persist/broadcast exactly once. Failed attempts stay in-flight
 		// until the durable operation is retried or explicitly reconciled.
@@ -489,8 +571,7 @@ export async function runBufferDebits(
 
 		// (c) Finalize with the real tx hash
 		try {
-			await store.finalizeBufferEntries(db, subSolver, entryIds, clearTxHash);
-			await store.completeDebitOperation(db, landedDebit.operationId, landedDebit.owner);
+			await finalizeBufferDebit(config, subSolver, entryIds, landedDebit);
 		} catch (e) {
 			// The debit landed but finalize failed. Entries remain in-flight
 			// (cleared=true, clear_tx_hash=NULL) — they will NOT be re-debited
@@ -500,23 +581,65 @@ export async function runBufferDebits(
 				{ err: e, subSolver, tx: clearTxHash },
 				"buffer debit landed but finalize failed; entries are in-flight, no double-charge risk",
 			);
-			continue;
 		}
+	}
+	await drainDebitAudit(config);
+}
 
-		onAuditEvent({
-			occurredAt: new Date(),
-			kind: {
-				type: "bufferDebited",
-				subSolver,
-				amount: balance,
-				clearTxHash,
-				entryCount,
-			},
-		});
+async function collectAccumulatedPenalties(config: PenaltyWorkerConfig) {
+	await runPenaltyCollections({
+		db: config.db,
+		minCollateral: config.minCollateral,
+		effectiveBalance: config.operator.effectiveBalance?.bind(config.operator),
+		collect: (operation) =>
+			durableDebit(
+				config,
+				operation.sourceKind,
+				operation.sourceId,
+				operation.subSolver,
+				operation.amount,
+				operation.reason,
+			),
+		audit: config.enqueueFinancialAudit ?? config.onAuditEvent,
+		onError: (err) =>
+			config.logger.error({ err }, "penalty collection deferred; durable evidence retained"),
+	});
+}
 
-		logger.info(
-			{ subSolver, balance: balance.toString(), entryCount, tx: clearTxHash },
-			"buffer balance slashed",
-		);
+async function drainDebitAudit(config: PenaltyWorkerConfig) {
+	const { db, logger } = config;
+	const enqueue = config.enqueueFinancialAudit ?? config.onAuditEvent;
+	const pending = await db
+		.select({ id: debitOperations.id, auditEvent: debitOperations.auditEvent })
+		.from(debitOperations)
+		.where(isNotNull(debitOperations.auditEvent));
+	for (const row of pending) {
+		try {
+			const stored = row.auditEvent as { occurredAt: string; kind: AuditEvent["kind"] };
+			const kind = stored.kind;
+			if (
+				kind.type !== "penalized" &&
+				kind.type !== "nonSettlementDebited" &&
+				kind.type !== "bufferDebited"
+			)
+				throw new Error("Invalid debit audit event");
+			await enqueue({
+				idempotencyKey: `debit-operation-${row.id}`,
+				occurredAt: new Date(stored.occurredAt),
+				kind: {
+					...kind,
+					amount: BigInt(kind.amount),
+					requestedAmount:
+						kind.requestedAmount === undefined ? undefined : BigInt(kind.requestedAmount),
+					shortfall: kind.shortfall === undefined ? undefined : BigInt(kind.shortfall),
+				},
+			});
+			await db
+				.update(debitOperations)
+				.set({ auditEvent: null })
+				.where(eq(debitOperations.id, row.id));
+		} catch (err) {
+			logger.error({ err, operationId: row.id }, "debit audit remains pending");
+		}
 	}
 }

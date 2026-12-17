@@ -112,7 +112,7 @@ export const configSchema = z.object({
 	COLLATERAL_RATIO_BPS: z.coerce.number().int().min(0).default(4),
 	// Concurrency
 	/** DB connection pool size. */
-	VALIDATION_CONCURRENCY: z.coerce.number().int().positive().default(50),
+	VALIDATION_CONCURRENCY: z.coerce.number().int().min(3).default(50),
 
 	// Proposal payload limits (bytes are decoded bytes for calldata).
 	MAX_PROPOSAL_BODY_BYTES: z.coerce
@@ -164,12 +164,12 @@ export const configSchema = z.object({
 
 	// Slippage protection (ADR-0019)
 	/** Maximum allowed gap between minBuyAmount and quoteBuyAmount, in basis points. */
-	MAX_PROPOSAL_SLIPPAGE_BPS: z.string().regex(/^\d+$/, "Must be a decimal integer").default("100"),
+	MAX_PROPOSAL_SLIPPAGE_BPS: z.string().regex(/^\d+$/, "Must be a decimal integer").default("0"),
 	/** Maximum allowed gap between minBuyAmount and quoteBuyAmount, in native token wei. */
 	MAX_PROPOSAL_SLIPPAGE_NATIVE: z
 		.string()
 		.regex(/^\d+$/, "Must be a decimal wei amount")
-		.default("1000000000000000000"),
+		.default("0"),
 
 	// Rate limiting (ADR-0015). All are operational tuning parameters —
 	// the defaults are sized from the reference client's poll volume, not
@@ -219,6 +219,15 @@ export const configSchema = z.object({
 });
 
 const refinedConfigSchema = configSchema.superRefine((cfg, ctx) => {
+	for (const field of ["MAX_PROPOSAL_SLIPPAGE_BPS", "MAX_PROPOSAL_SLIPPAGE_NATIVE"] as const) {
+		if (BigInt(cfg[field]) !== 0n)
+			ctx.addIssue({
+				code: z.ZodIssueCode.custom,
+				path: [field],
+				message: "must be zero for the v1 slippage policy",
+			});
+	}
+
 	if (cfg.NODE_ENV === "production") {
 		if (!cfg.SOLVE_BEARER_TOKEN?.trim()) {
 			ctx.addIssue({
@@ -235,6 +244,7 @@ const refinedConfigSchema = configSchema.superRefine((cfg, ctx) => {
 			});
 		}
 	}
+
 	if (cfg.SUBSOLVERS_ENDPOINTS.length > 0 && !cfg.SUBSOLVER_BEARER) {
 		ctx.addIssue({
 			code: z.ZodIssueCode.custom,

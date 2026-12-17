@@ -35,6 +35,7 @@ function fixtureProposal(): Proposal {
 		sellAmount: 20_000_002_675_677_095_795n,
 		minBuyAmount: 773_213_156n,
 		quoteBuyAmount: 773_213_156n,
+		gasLimit: 1_000_000n,
 		validUntil: 1_785_174_512n,
 		nonce: 0n,
 	};

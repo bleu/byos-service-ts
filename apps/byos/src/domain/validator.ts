@@ -7,6 +7,8 @@ export interface SimulationOutcome {
 	/** Replay context retained only if this candidate is sent to the driver. */
 	simulationParams?: SimulationFailureParams;
 	gasUsed: bigint;
+	/** Settlement gas priced using the signed execute-body allowance, before the buffer. */
+	estimatedGas: bigint;
 	trampoline: Address;
 	sellToken: Address;
 	buyToken: Address;
@@ -57,15 +59,21 @@ export interface ValidateProposal {
 	/** Pre-warms the escrow balance cache for the given addresses. Best-effort.
 	 * Optional: implementations that have no balance cache may omit it. */
 	prefetchBalances?(addresses: Address[]): Promise<void>;
+	/** Read only a balance cached for this shared collection revision. */
+	cachedBalance?(address: Address, revision: string): bigint | null;
 }
 
 /** Stub validator that accepts everything. Used for local dev and tests. */
 export const acceptAll: ValidateProposal = {
+	cachedBalance() {
+		return 10n ** 30n;
+	},
 	async validate(proposal): Promise<Verdict> {
 		return {
 			kind: "accept",
 			simulation: {
 				gasUsed: 200_000n,
+				estimatedGas: proposal.gasLimit ?? 200_000n,
 				trampoline: "0x0000000000000000000000000000000000001234" as Address,
 				sellToken: proposal.sellToken,
 				buyToken: proposal.buyToken,

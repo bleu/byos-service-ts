@@ -3,12 +3,22 @@ import type { Address } from "viem";
 /** Conservative gas floor for escrow threshold calculations. */
 export const ESCROW_GAS_ESTIMATION = 200_000n;
 
-/** Buffer added to simulated gas for scoring. */
+/** Buffer added to estimated pricing gas. */
 export const GAS_BUFFER = 30_000n;
+
+/** Preserve simulated refunds and replace measured execute gas with its signed allowance. */
+export function estimateGas(
+	simulated: bigint,
+	executeGas: bigint,
+	gasLimit: bigint,
+): bigint | null {
+	if (simulated <= 0n || executeGas <= 0n || executeGas > gasLimit) return null;
+	return simulated + (gasLimit - executeGas);
+}
 
 const ETHER = 10n ** 18n;
 
-/** Effective gas for a simulated proposal: simulated gas + safety buffer. */
+/** Add the safety buffer once to a gas estimate. */
 export function effectiveGas(simulated: bigint): bigint {
 	return simulated + GAS_BUFFER;
 }
