@@ -1,4 +1,4 @@
-FROM node:22.23.4-alpine AS workspace
+FROM node:22.23.4-trixie-slim AS workspace
 WORKDIR /app
 RUN corepack enable pnpm
 
@@ -21,10 +21,13 @@ RUN pnpm --filter=!@byos/admin -r run build
 FROM workspace AS runtime-dependencies
 RUN pnpm install --prod --frozen-lockfile
 
-FROM node:22.23.4-alpine
+FROM node:22.23.4-trixie-slim
 WORKDIR /app
 ENV NODE_ENV=production
-RUN apk upgrade --no-cache \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates wget \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/* \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
     && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 
