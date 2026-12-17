@@ -422,3 +422,14 @@ secret `INFRA_APP_PRIVATE_KEY`.
 To publish a candidate without a release proposal, manually run
 `Publish Kubernetes images` on `main` with `propose` disabled. After cutover,
 enable `propose` to exercise the full release pipeline from a manual run.
+
+## Avalanche staging no Kubernetes
+
+O ambiente `avax-staging` é gerido pelo `bleu-infra`. Não o recoloque em
+`deploy.json` sem congelar o runtime Kubernetes e reconciliar os dados.
+Os dois bancos não podem ter escritores ativos em infraestruturas separadas.
+
+Os demais cinco ambientes continuam no Compose. A retirada de um ambiente
+do manifesto faz o reconciliador remover seus contêineres e preservar volumes.
+O pipeline publica o par de imagens ARM64 e propõe seus digests no bleu-infra
+quando `BYOS_AVAX_STAGING_AUTO_PROMOTION_ENABLED=true`.
