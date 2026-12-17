@@ -1,0 +1,48 @@
+name: Deploy staging
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+jobs:
+  merged-pr:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      merged: ${{ steps.source.outputs.merged }}
+    steps:
+      - id: source
+        name: Check that the revision came from a PR merged into dev
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          merged=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq ".[] | select(.base.ref == \"dev\" and .merged_at != null and .merge_commit_sha == \"$GITHUB_SHA\") | .number")
+          if [[ -n "$merged" ]]; then
+            echo 'merged=true' >> "$GITHUB_OUTPUT"
+          fi
+  lint:
+    needs: merged-pr
+    if: needs.merged-pr.outputs.merged == 'true'
+    uses: ./.github/workflows/lint.yml
+  test:
+    needs: merged-pr
+    if: needs.merged-pr.outputs.merged == 'true'
+    uses: ./.github/workflows/test.yml
+  deploy:
+    needs: [lint, test]
+    uses: ./.github/workflows/deploy-hetzner.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      scope: --staging

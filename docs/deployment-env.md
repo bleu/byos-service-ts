@@ -229,17 +229,19 @@ Configure `HETZNER_SSH_PRIVATE_KEY`, `DEPLOY_HOST`, and `DEPLOY_USER` there.
 `DEPLOY_HOST` must contain the Generic's Tailscale address, not its public address. The
 SSH key must authorize the `bleu` account on Hetzner; the machine separately needs
 a read-only GitHub deploy key to fetch repository commits. Keep required reviewers
-and wait timers disabled, and allow `main` if branch restrictions are enabled.
+and wait timers disabled. Allow `main` and `dev` in the environment's deployment
+branch policy.
 
-Before merging this workflow change, create a dedicated federated identity in the
+Configure the shared identity in the
 [Tailscale trust credentials settings](https://login.tailscale.com/admin/settings/trust-credentials)
-for this deployment:
+with these values:
 
 - Issuer: `https://token.actions.githubusercontent.com`.
 - Subject: the exact value returned by the command below. The repository uses
   GitHub's immutable subject prefix; a name-only subject will not match its tokens.
 - Scope: `auth_keys`, restricted to `tag:ci-bleu`.
-- Custom claim rule: `ref` equals `refs/heads/main`.
+- Custom claim rule: `ref` matches `refs/heads/*`. Use the GitHub environment's
+  deployment branch policy to restrict this shared identity to `main` and `dev`.
 - Copy the generated Client ID and audience into the GitHub environment
   `byos-deploy` **variables** `TAILSCALE_CLIENT_ID` and `TAILSCALE_AUDIENCE`.
   These identifiers are not secrets. No OAuth secret or reusable auth key is needed.
@@ -277,6 +279,20 @@ manual build and deployment with the actual env files before merging the CI PR,
 whose merge enables automatic deployment. The test workflow also exercises helper
 regressions and both synthetic build contexts without production secrets.
 
+
+### Deploy staging from dev
+
+`.github/workflows/deploy-staging.yml` verifies each pushed `dev` revision against
+its merged PR, then runs lint and tests before releasing that SHA. Both workflows
+use the same `byos-deploy` environment, SSH credentials, and Tailscale identity. The
+`--staging` release under the shared host lock deploys manifest projects whose
+names contain `staging`, currently BNB, Avalanche, and Base. It uses the same
+cross-project preflight and leaves production projects and removal reconciliation
+to full-manifest releases.
+
+Before enabling staging deploys, verify that `byos-deploy` allows `dev` as well
+as `main` and that the Tailscale identity accepts `refs/heads/dev`. An existing
+`ref = refs/heads/main` rule needs the shared configuration above.
 
 ## Avalanche deployment preparation
 
