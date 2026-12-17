@@ -278,6 +278,22 @@ whose merge enables automatic deployment. The test workflow also exercises helpe
 regressions and both synthetic build contexts without production secrets.
 
 
+### Deploy staging from dev
+
+`.github/workflows/deploy-staging.yml` verifies each pushed `dev` revision against
+its merged PR, then runs lint and tests before releasing that SHA. The
+`--staging` release under the shared host lock deploys the manifest's
+`*-staging` projects, currently BNB, Avalanche, and Base. It uses the same
+cross-project preflight and leaves production projects and removal reconciliation
+to full-manifest releases.
+
+Before enabling staging deploys, configure the GitHub environment
+`byos-deploy-staging` for `dev` with the same three SSH secret names as above.
+Create a Tailscale federated identity for its environment subject and
+`ref = refs/heads/dev`, with the same issuer and scope. Use the GitHub subject
+command above with `:environment:byos-deploy-staging`, then set that environment's
+`TAILSCALE_CLIENT_ID` and `TAILSCALE_AUDIENCE` variables.
+
 ## Avalanche deployment preparation
 
 `avax-staging` and `avax-prod` run BYOS, admin and the Binance sub-solver, plus
