@@ -34,7 +34,7 @@ let balances: { escrow: bigint; usdc: bigint; weth: bigint; allowance: bigint; c
 beforeEach(() => {
 	vi.resetAllMocks();
 	balances = {
-		escrow: 2n * 10n ** 18n,
+		escrow: E2E_FIXTURES.standard.seedEscrow,
 		usdc: 20_000_000_000n,
 		weth: 3n * 10n ** 18n,
 		allowance: 2n ** 256n - 1n,
@@ -92,7 +92,9 @@ describe("seeded e2e prerequisites", () => {
 			balances.allowance = 2n ** 256n - 1n;
 		});
 		await seedE2ePrerequisites();
-		expect(mocks.depositToEscrow.mock.calls[0]?.[3]).toBe(1n * 10n ** 18n);
+		expect(mocks.depositToEscrow.mock.calls[0]?.[3]).toBe(
+			E2E_FIXTURES.standard.seedEscrow - 10n ** 18n,
+		);
 		expect(mocks.fundToken.mock.calls.map((args) => args[4])).toEqual([
 			19_000_000_000n,
 			2n * 10n ** 18n,
