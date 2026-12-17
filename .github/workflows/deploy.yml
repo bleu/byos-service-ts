@@ -24,7 +24,6 @@ jobs:
       contents: read
       id-token: write
     with:
-      environment: byos-deploy
       scope: --all
 
   publish-kubernetes:

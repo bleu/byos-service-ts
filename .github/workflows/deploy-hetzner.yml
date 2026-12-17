@@ -3,9 +3,6 @@ name: Deploy to Hetzner
 on:
   workflow_call:
     inputs:
-      environment:
-        type: string
-        required: true
       scope:
         type: string
         required: true
@@ -14,7 +11,7 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    environment: ${{ inputs.environment }}
+    environment: byos-deploy
     permissions:
       contents: read
       id-token: write

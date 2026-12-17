@@ -45,5 +45,4 @@ jobs:
       contents: read
       id-token: write
     with:
-      environment: byos-deploy-staging
       scope: --staging

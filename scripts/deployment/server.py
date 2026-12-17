@@ -552,7 +552,7 @@ def deploy(root, state, args, check_only=False):
                 )
         validate_existing_volumes(configs, containers)
     if args == ["--staging"]:
-        targets = [project for project in desired if project.endswith("-staging")]
+        targets = [project for project in desired if "staging" in project]
     elif args == ["--all"]:
         targets = list(desired)
     else:

@@ -153,7 +153,7 @@ class ReleaseTests(unittest.TestCase):
         self.write_manifest({
             "bnb-prod": {"services": ["byos"]},
             "bnb-staging": {"services": ["byos"]},
-            "base-staging": {"services": ["byos", "admin"]},
+            "staging-base": {"services": ["byos", "admin"]},
         })
         self.save({
             "bnb-prod": config("bnb-prod", ["postgres", "redis", "byos", "admin"]),
@@ -166,13 +166,13 @@ class ReleaseTests(unittest.TestCase):
 
         self.assertEqual(
             [(call.args[0]["name"], call.args[1]) for call in calls.call_args_list],
-            [("byos-bnb-staging", "up"), ("byos-base-staging", "up")],
+            [("byos-bnb-staging", "up"), ("byos-staging-base", "up")],
         )
         self.assertIn("admin", calls.call_args.args[2:])
         projects = server.read_json(self.state / "applied.json")["projects"]
         self.assertEqual(projects["bnb-prod"], saved["bnb-prod"])
         self.assertEqual(projects["removed-staging"], saved["removed-staging"])
-        self.assertEqual(projects["base-staging"]["status"], "applied")
+        self.assertEqual(projects["staging-base"]["status"], "applied")
         self.assertEqual(
             server.read_json(self.state / "last-release.json"), {"sha": "previous"}
         )
