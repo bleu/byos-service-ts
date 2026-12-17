@@ -49,6 +49,11 @@
 		"vitest": "^3.0.0"
 	},
 	"pnpm": {
+		"overrides": {
+			"ajv@8>fast-uri": "3.1.7",
+			"gel@2>shell-quote": "1.11.0",
+			"ws@>=8.18.3 <8.23.0": "8.23.0"
+		},
 		"onlyBuiltDependencies": [
 			"esbuild"
 		]

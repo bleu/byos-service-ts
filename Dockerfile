@@ -1,5 +1,4 @@
-# Stage 1: Install dependencies and build
-FROM node:22.23.4-alpine AS build
+FROM node:22.23.4-trixie-slim AS workspace
 WORKDIR /app
 RUN corepack enable pnpm
 
@@ -13,49 +12,34 @@ COPY apps/private-mm-subsolver/package.json apps/private-mm-subsolver/
 COPY packages/common/package.json packages/common/
 COPY packages/subsolver-core/package.json packages/subsolver-core/
 
+FROM workspace AS build
 RUN pnpm install --frozen-lockfile
 
 COPY . .
 RUN pnpm --filter=!@byos/admin -r run build
 
-# Stage 2: Runtime — only dist + node_modules
-FROM node:22.23.4-alpine
+FROM workspace AS runtime-dependencies
+RUN pnpm install --prod --frozen-lockfile
+
+FROM node:22.23.4-trixie-slim
 WORKDIR /app
 ENV NODE_ENV=production
-RUN corepack enable pnpm
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates wget \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+    && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 
-# Workspace root manifests (pnpm needs these for workspace resolution)
-COPY --from=build /app/package.json /app/pnpm-workspace.yaml ./
-# pnpm's hoisted node_modules (includes .pnpm store)
-COPY --from=build /app/node_modules node_modules/
-# Built app + migrations + its local node_modules
+COPY --from=runtime-dependencies /app/ ./
 COPY --from=build /app/apps/byos/dist apps/byos/dist/
 COPY --from=build /app/apps/byos/drizzle apps/byos/drizzle/
-COPY --from=build /app/apps/byos/package.json apps/byos/
-COPY --from=build /app/apps/byos/node_modules apps/byos/node_modules/
-# Built workspace dependency + its local node_modules
-COPY --from=build /app/packages/common/dist packages/common/dist/
-COPY --from=build /app/packages/common/package.json packages/common/
-COPY --from=build /app/packages/common/node_modules packages/common/node_modules/
-# Baseline subsolver executable and reusable provider package.
 COPY --from=build /app/apps/baseline-subsolver/dist apps/baseline-subsolver/dist/
-COPY --from=build /app/apps/baseline-subsolver/package.json apps/baseline-subsolver/
-COPY --from=build /app/apps/baseline-subsolver/node_modules apps/baseline-subsolver/node_modules/
-# Fynd subsolver executable (chain configuration comes from environment).
 COPY --from=build /app/apps/fynd-subsolver/dist apps/fynd-subsolver/dist/
-COPY --from=build /app/apps/fynd-subsolver/package.json apps/fynd-subsolver/
-COPY --from=build /app/apps/fynd-subsolver/node_modules apps/fynd-subsolver/node_modules/
-COPY --from=build /app/packages/subsolver-core/dist packages/subsolver-core/dist/
-COPY --from=build /app/packages/subsolver-core/package.json packages/subsolver-core/
-COPY --from=build /app/packages/subsolver-core/node_modules packages/subsolver-core/node_modules/
-# Binance subsolver executable
 COPY --from=build /app/apps/binance-subsolver/dist apps/binance-subsolver/dist/
-COPY --from=build /app/apps/binance-subsolver/package.json apps/binance-subsolver/
-COPY --from=build /app/apps/binance-subsolver/node_modules apps/binance-subsolver/node_modules/
-# Private MM subsolver executable
 COPY --from=build /app/apps/private-mm-subsolver/dist apps/private-mm-subsolver/dist/
-COPY --from=build /app/apps/private-mm-subsolver/package.json apps/private-mm-subsolver/
-COPY --from=build /app/apps/private-mm-subsolver/node_modules apps/private-mm-subsolver/node_modules/
+COPY --from=build /app/packages/common/dist packages/common/dist/
+COPY --from=build /app/packages/subsolver-core/dist packages/subsolver-core/dist/
 
 # Port 9587 (admin) is intentionally omitted — it is internal to the Docker
 # network and must never be published to the host (ADR-0016).
