@@ -134,7 +134,7 @@ importers:
         version: link:../../packages/subsolver-core
       '@hono/node-server':
         specifier: ^1.0.0
-        version: 1.19.17(hono@4.13.0)
+        version: 1.19.17(hono@4.13.26)
       dotenv:
         specifier: ^16.0.0
         version: 16.6.1
@@ -171,7 +171,7 @@ importers:
         version: 9.2.6(ajv@8.20.0)(cross-fetch@3.2.0)(multiformats@14.0.5)
       '@hono/node-server':
         specifier: ^1.0.0
-        version: 1.19.17(hono@4.13.0)
+        version: 1.19.17(hono@4.13.26)
       bullmq:
         specifier: ^5.0.0
         version: 5.81.3
@@ -185,8 +185,8 @@ importers:
         specifier: ^11.0.2
         version: 11.0.2
       hono:
-        specifier: ^4.0.0
-        version: 4.13.0
+        specifier: ^4.13.26
+        version: 4.13.26
       ioredis:
         specifier: ^5.0.0
         version: 5.11.1
@@ -226,7 +226,7 @@ importers:
         version: link:../../packages/subsolver-core
       '@hono/node-server':
         specifier: ^1.0.0
-        version: 1.19.17(hono@4.13.0)
+        version: 1.19.17(hono@4.13.26)
       '@kayibal/fynd-client':
         specifier: 0.125.2
         version: 0.125.2(typescript@5.9.3)(zod@3.25.76)
@@ -234,8 +234,8 @@ importers:
         specifier: ^16.0.0
         version: 16.6.1
       hono:
-        specifier: ^4.0.0
-        version: 4.13.0
+        specifier: ^4.13.26
+        version: 4.13.26
       pino:
         specifier: ^9.0.0
         version: 9.14.0
@@ -321,8 +321,8 @@ importers:
         specifier: 0.125.2
         version: 0.125.2(typescript@5.9.3)(zod@3.25.76)
       hono:
-        specifier: ^4.0.0
-        version: 4.13.0
+        specifier: ^4.13.26
+        version: 4.13.26
       viem:
         specifier: ^2.0.0
         version: 2.55.11(typescript@5.9.3)(zod@3.25.76)
@@ -373,8 +373,8 @@ importers:
         specifier: ^0.45.4
         version: 0.45.4(gel@2.2.0)(postgres@3.4.9)
       hono:
-        specifier: ^4.0.0
-        version: 4.13.0
+        specifier: ^4.13.26
+        version: 4.13.26
       postgres:
         specifier: ^3.4.0
         version: 3.4.9
@@ -2923,8 +2923,8 @@ packages:
   hermes-parser@0.25.1:
     resolution: {integrity: sha512-6pEjquH3rqaI6cYAXYPcz9MS4rY6R4ngRgrgfDshRptUZIc3lw0MCIJIGDj9++mfySOuPTHB4nrSW99BCvOPIA==}
 
-  hono@4.13.0:
-    resolution: {integrity: sha512-jhunvfHWxd7J5EFfSgH4xsYJzSe/lfqbUCxiyyeaQasUsXeEHXtzVid+7EOGByc5JnFa23SSFL3Y2RV/z1T+eQ==}
+  hono@4.13.26:
+    resolution: {integrity: sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ==}
     engines: {node: '>=16.9.0'}
 
   https-proxy-agent@7.0.6:
@@ -4913,9 +4913,9 @@ snapshots:
       '@eslint/core': 0.17.0
       levn: 0.4.1
 
-  '@hono/node-server@1.19.17(hono@4.13.0)':
+  '@hono/node-server@1.19.17(hono@4.13.26)':
     dependencies:
-      hono: 4.13.0
+      hono: 4.13.26
 
   '@humanfs/core@0.19.2':
     dependencies:
@@ -6647,7 +6647,7 @@ snapshots:
     dependencies:
       hermes-estree: 0.25.1
 
-  hono@4.13.0: {}
+  hono@4.13.26: {}
 
   https-proxy-agent@7.0.6:
     dependencies:
